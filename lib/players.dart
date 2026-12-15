@@ -665,7 +665,6 @@ class GlobalAudio {
     final f = await song.originFile ?? await song.file;
     if (f == null) return;
 
-    final p = await SharedPreferences.getInstance();
     Uri? defaultArtUri;
     if (wallPath != null && File(wallPath!).existsSync()) {
       defaultArtUri = Uri.file(wallPath!);
@@ -678,10 +677,9 @@ class GlobalAudio {
       final sf = (i == idx) ? f : (await s.originFile ?? await s.file);
       if (sf != null) {
         if (i == idx) validInitialIdx = sources.length;
-        final customArt = p.getString('art_${s.id}');
-        final itemArt = (customArt != null && File(customArt).existsSync())
-            ? Uri.file(customArt)
-            : defaultArtUri;
+        // The selected app wallpaper is the media-session artwork on Android.
+        // Per-song cover art remains available inside the app UI only.
+        final itemArt = defaultArtUri;
         sources.add(
           ja.AudioSource.uri(
             Uri.file(sf.path),
@@ -710,13 +708,52 @@ class GlobalAudio {
 
   static Future<void> refreshNotificationArtwork() async {
     if (queue.isEmpty) return;
+
     final current = (player.currentIndex ?? index).clamp(0, queue.length - 1).toInt();
     final wasPlaying = player.playing;
     final position = player.position;
+
+    Uri? wallpaperArt;
+    final wallpaper = wallPath;
+    if (wallpaper != null && await File(wallpaper).exists()) {
+      wallpaperArt = Uri.file(wallpaper);
+    }
+
+    final sources = <ja.AudioSource>[];
+    var selectedIndex = 0;
+    for (var i = 0; i < queue.length; i++) {
+      final song = queue[i];
+      final file = await song.originFile ?? await song.file;
+      if (file == null) continue;
+      if (i == current) selectedIndex = sources.length;
+      sources.add(
+        ja.AudioSource.uri(
+          Uri.file(file.path),
+          tag: MediaItem(
+            id: song.id,
+            album: 'PLAYit Pro',
+            title: song.title ?? 'Unknown Track',
+            artist: 'PLAYit Pro',
+            duration: song.duration > 0 ? Duration(seconds: song.duration) : null,
+            artUri: wallpaperArt,
+          ),
+        ),
+      );
+    }
+
+    if (sources.isEmpty) return;
     await player.pause();
-    await playList(queue, current);
+    await player.setAudioSource(
+      ja.ConcatenatingAudioSource(children: sources),
+      initialIndex: selectedIndex,
+    );
+    await player.setLoopMode(playMode == 1 ? ja.LoopMode.one : ja.LoopMode.all);
+    await player.setShuffleModeEnabled(playMode == 2);
+    await applyEqualizer();
     await player.seek(position);
-    if (!wasPlaying) await player.pause();
+    if (wasPlaying) {
+      await player.play();
+    }
   }
 
   static Future<void> stopAndClose() async {
