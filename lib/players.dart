@@ -62,7 +62,7 @@ class PlayitEqualizerController {
     }
   }
 
-  static Future<void> saveAndApply({int? audioSessionId}) async {
+    static Future<void> saveAndApply({int? audioSessionId}) async {
     final p = await SharedPreferences.getInstance();
     await p.setBool('eq_enabled', enabled);
     await p.setString('eq_preset', preset);
@@ -74,9 +74,10 @@ class PlayitEqualizerController {
     
     GlobalAudio.eqEnabled = enabled;
     GlobalAudio.eqBands = List<double>.from(bands);
+  } 
 
-    
   static Future<void> selectPreset(String name, {int? audioSessionId}) async {
+
     final vals = presets[name];
     if (vals != null) {
       bands = List<double>.from(vals);
