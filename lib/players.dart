@@ -18,6 +18,9 @@ import 'package:volume_controller/volume_controller.dart';
 
 class PlayitEqualizerController {
   static const MethodChannel _fxChannel = MethodChannel('com.playit.pro/audio_fx');
+  // Keep the native Android effects attached to the active audio session.
+  // Recreating them on every slider movement can cause audible clicks/buzzing.
+  static int _activeSessionId = 0;
 
   static bool enabled = false;
   static String preset = 'Normal';
@@ -86,16 +89,25 @@ class PlayitEqualizerController {
     preset = name;
     await saveAndApply(audioSessionId: audioSessionId);
   }
-    static Future<void> syncToNative({int? sessionId}) async {
+  static Future<void> syncToNative({int? sessionId}) async {
     try {
-      await _fxChannel.invokeMethod('init', {'sessionId': sessionId ?? 0});
-      await _fxChannel.invokeMethod('setEnabled', {'enabled': enabled});
+      final targetSessionId = sessionId ?? 0;
+      // Only initialize/release Android AudioEffect objects when the audio
+      // session actually changes. Slider changes update the existing effects.
+      if (targetSessionId > 0 && targetSessionId != _activeSessionId) {
+        await _fxChannel.invokeMethod('init', {'sessionId': targetSessionId});
+        _activeSessionId = targetSessionId;
+      } else if (targetSessionId == 0 && _activeSessionId != 0) {
+        await _fxChannel.invokeMethod('init', {'sessionId': 0});
+        _activeSessionId = 0;
+      }
       await _fxChannel.invokeMethod('setBands', {'bands': bands});
       await _fxChannel.invokeMethod('setBassBoost', {'strength': bassBoost});
       await _fxChannel.invokeMethod('setVirtualizer', {'strength': virtualizer});
       await _fxChannel.invokeMethod('setReverb', {'preset': reverbIndex});
+      await _fxChannel.invokeMethod('setEnabled', {'enabled': enabled});
     } catch (_) {}
-    }
+  }
   
 
   static void showSheet(BuildContext context, Color accent, {int? audioSessionId}) {
