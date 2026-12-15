@@ -72,6 +72,7 @@ class _PlayitAppState extends State<PlayitApp> {
     }
     await p.setDouble('opacity', op);
     await p.setDouble('blur', bl);
+    final wallpaperChanged = GlobalAudio.wallPath != w;
     GlobalAudio.wallPath = w;
     setState(() {
       _accent = c;
@@ -79,6 +80,10 @@ class _PlayitAppState extends State<PlayitApp> {
       _opacity = op;
       _blur = bl;
     });
+    // Refresh Android's media artwork only when the selected wallpaper changes.
+    if (wallpaperChanged && GlobalAudio.queue.isNotEmpty) {
+      await GlobalAudio.refreshNotificationArtwork();
+    }
   }
 
   @override
@@ -283,9 +288,7 @@ class _HomeShellState extends State<HomeShell> {
     await p.setStringList('art_keys', keys.toList());
     await p.setString('art_$id', dest);
     setState(() => _songArts[id] = dest);
-    if (GlobalAudio.currentSong.value?.id == id) {
-      await GlobalAudio.refreshNotificationArtwork();
-    }
+    // Android media artwork intentionally follows the app wallpaper, not per-song covers.
   }
 
   Future<void> _toggleFav(String id) async {
