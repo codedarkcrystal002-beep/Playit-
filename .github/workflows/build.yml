@@ -184,7 +184,7 @@ class MainActivity : AudioServiceFragmentActivity() {
     }
 }
 EOF
-          flutter pub get
+flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
 
