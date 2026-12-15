@@ -46,9 +46,144 @@ jobs:
           open(p, "w").write(s)
           '
           MAIN_KT=$(find android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
-          PKG=$(grep -oE 'package="[^"]+"' android/app/src/main/AndroidManifest.xml | head -n 1 | sed 's/package="//;s/"//')
-          [ -z "$PKG" ] && PKG="com.example.playit_pro"
-          printf 'package %s\nimport com.ryanheise.audioservice.AudioServiceFragmentActivity\nclass MainActivity : AudioServiceFragmentActivity()\n' "$PKG" > "$MAIN_KT"
+
+          if [ -z "$MAIN_KT" ]; then
+            echo "ERROR: MainActivity.kt not found"
+            exit 1
+          fi
+
+          PKG=$(sed -n 's/^package[[:space:]]*//p' "$MAIN_KT" | head -n 1)
+
+          if [ -z "$PKG" ]; then
+            PKG=$(python3 -c '
+import re, glob
+for f in glob.glob("android/app/build.gradle*"):
+    s = open(f).read()
+    m = re.search(r"""namespace\s*=\s*["\x27]([^"\x27]+)["\x27]""", s)
+    if m:
+        print(m.group(1))
+        break
+')
+          fi
+
+          if [ -z "$PKG" ]; then
+            echo "ERROR: Android package name not found"
+            exit 1
+          fi
+
+          cat <<EOF > "$MAIN_KT"
+package $PKG
+
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.PresetReverb
+import android.media.audiofx.Virtualizer
+import com.ryanheise.audioservice.AudioServiceFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : AudioServiceFragmentActivity() {
+    private val channelName = "com.playit.pro/audio_fx"
+    private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var virtualizer: Virtualizer? = null
+    private var reverb: PresetReverb? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "init" -> {
+                            val sessionId = call.argument<Int>("sessionId") ?: 0
+                            releaseEffects()
+                            if (sessionId > 0) createEffects(sessionId)
+                            result.success(true)
+                        }
+                        "setEnabled" -> {
+                            setEffectsEnabled(call.argument<Boolean>("enabled") ?: false)
+                            result.success(true)
+                        }
+                        "setBands" -> {
+                            val values = call.argument<List<Double>>("bands") ?: emptyList()
+                            val eq = equalizer
+                            if (eq != null && values.size >= 5) {
+                                val range = eq.bandLevelRange
+                                for (i in 0 until minOf(eq.numberOfBands.toInt(), 5)) {
+                                    val level = (values[i] * 100).toInt()
+                                        .coerceIn(range[0].toInt(), range[1].toInt())
+                                    eq.setBandLevel(i.toShort(), level.toShort())
+                                }
+                            }
+                            result.success(true)
+                        }
+                        "setBassBoost" -> {
+                            val strength = call.argument<Double>("strength") ?: 0.0
+                            bassBoost?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
+                            result.success(true)
+                        }
+                        "setVirtualizer" -> {
+                            val strength = call.argument<Double>("strength") ?: 0.0
+                            virtualizer?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
+                            result.success(true)
+                        }
+                        "setReverb" -> {
+                            val preset = call.argument<Int>("preset") ?: 0
+                            reverb?.preset = when (preset) {
+                                1 -> PresetReverb.PRESET_SMALLROOM
+                                2 -> PresetReverb.PRESET_MEDIUMROOM
+                                3 -> PresetReverb.PRESET_LARGEROOM
+                                4 -> PresetReverb.PRESET_MEDIUMHALL
+                                5 -> PresetReverb.PRESET_LARGEHALL
+                                6 -> PresetReverb.PRESET_PLATE
+                                else -> PresetReverb.PRESET_NONE
+                            }
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("AUDIO_FX_ERROR", e.message, null)
+                }
+            }
+    }
+
+    private fun createEffects(sessionId: Int) {
+        try {
+            equalizer = Equalizer(0, sessionId).apply { enabled = false }
+            bassBoost = BassBoost(0, sessionId).apply { enabled = false }
+            virtualizer = Virtualizer(0, sessionId).apply { enabled = false }
+            reverb = PresetReverb(0, sessionId).apply { enabled = false }
+        } catch (_: Exception) {
+            releaseEffects()
+        }
+    }
+
+    private fun setEffectsEnabled(enabled: Boolean) {
+        try { equalizer?.enabled = enabled } catch (_: Exception) {}
+        try { bassBoost?.enabled = enabled } catch (_: Exception) {}
+        try { virtualizer?.enabled = enabled } catch (_: Exception) {}
+        try { reverb?.enabled = enabled } catch (_: Exception) {}
+    }
+
+    private fun releaseEffects() {
+        try { equalizer?.release() } catch (_: Exception) {}
+        try { bassBoost?.release() } catch (_: Exception) {}
+        try { virtualizer?.release() } catch (_: Exception) {}
+        try { reverb?.release() } catch (_: Exception) {}
+        equalizer = null
+        bassBoost = null
+        virtualizer = null
+        reverb = null
+    }
+
+    override fun onDestroy() {
+        releaseEffects()
+        super.onDestroy()
+    }
+}
+EOF
           flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
