@@ -10,172 +10,188 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
 
       - name: Configure Android & Build APK
+        shell: bash
         run: |
+          set -e
           flutter create . --platforms=android
-          python3 -c '
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p).read()
-          perms = """
-              <uses-permission android:name="android.permission.WAKE_LOCK"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
-              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
-              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
-          """
-          svcs = """
-                  <service android:name="com.ryanheise.audioservice.AudioService" android:foregroundServiceType="mediaPlayback" android:exported="true">
-                      <intent-filter><action android:name="android.media.browse.MediaBrowserService" /></intent-filter>
-                  </service>
-                  <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">
-                      <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
-                  </receiver>
-                  <activity android:name="com.yalantis.ucrop.UCropActivity" android:screenOrientation="portrait" android:theme="@style/Theme.AppCompat.Light.NoActionBar"/>
-          """
-          s = s.replace("<application", perms + "\n    <application", 1).replace("</application>", svcs + "\n    </application>", 1)
-          open(p, "w").write(s)
-          '
-          MAIN_KT=$(find android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
 
-          if [ -z "$MAIN_KT" ]; then
-            echo "ERROR: MainActivity.kt not found"
-            exit 1
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-          PKG=$(sed -n 's/^package[[:space:]]*//p' "$MAIN_KT" | head -n 1)
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
+          permissions = (
+              '    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>\n'
+              '    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>\n'
+              '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>\n'
+              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n'
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
+              '    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n'
+          )
+          services = (
+              '        <service android:name="com.ryanheise.audioservice.AudioService" android:foregroundServiceType="mediaPlayback" android:exported="true">\n'
+              '            <intent-filter><action android:name="android.media.browse.MediaBrowserService" /></intent-filter>\n'
+              '        </service>\n'
+              '        <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">\n'
+              '            <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>\n'
+              '        </receiver>\n'
+              '        <activity android:name="com.yalantis.ucrop.UCropActivity" android:screenOrientation="portrait" android:theme="@style/Theme.AppCompat.Light.NoActionBar"/>\n'
+          )
 
-          if [ -z "$PKG" ]; then
-            PKG=$(grep -hE '^[[:space:]]*namespace[[:space:]]*=' android/app/build.gradle* 2>/dev/null | head -n 1 | sed -E 's/.*=[[:space:]]*["'\'']([^"\'\'']+)["'\''].*/\1/' || true)
-          fi
+          if "android.permission.WAKE_LOCK" not in text:
+              text = text.replace("<application", permissions + "    <application", 1)
+          if "com.ryanheise.audioservice.AudioService" not in text:
+              text = text.replace("</application>", services + "    </application>", 1)
+          manifest.write_text(text)
 
-          if [ -z "$PKG" ]; then
-            echo "ERROR: Android package name not found"
-            exit 1
-          fi
+          candidates = list(Path("android/app/src/main/kotlin").rglob("MainActivity.kt"))
+          if not candidates:
+              raise SystemExit("ERROR: MainActivity.kt not found")
+          main_file = candidates[0]
+          old_source = main_file.read_text()
+          match = re.search(r"(?m)^package\s+([A-Za-z0-9_.]+)", old_source)
 
-          cat <<EOF > "$MAIN_KT"
-package $PKG
+          if not match:
+              for gradle in (Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")):
+                  if gradle.exists():
+                      match = re.search(r'namespace\s*=?\s*["\x27]([A-Za-z0-9_.]+)["\x27]', gradle.read_text())
+                      if match:
+                          break
+          if not match:
+              raise SystemExit("ERROR: Android package name not found")
+          package_name = match.group(1)
 
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.PresetReverb
-import android.media.audiofx.Virtualizer
-import com.ryanheise.audioservice.AudioServiceFragmentActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
+          kotlin_source = f'''package {package_name}
 
-class MainActivity : AudioServiceFragmentActivity() {
-    private val channelName = "com.playit.pro/audio_fx"
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
-    private var reverb: PresetReverb? = null
+          import android.media.audiofx.BassBoost
+          import android.media.audiofx.Equalizer
+          import android.media.audiofx.PresetReverb
+          import android.media.audiofx.Virtualizer
+          import com.ryanheise.audioservice.AudioServiceFragmentActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-            .setMethodCallHandler { call, result ->
-                try {
-                    when (call.method) {
-                        "init" -> {
-                            val sessionId = call.argument<Int>("sessionId") ?: 0
-                            releaseEffects()
-                            if (sessionId > 0) createEffects(sessionId)
-                            result.success(true)
-                        }
-                        "setEnabled" -> {
-                            setEffectsEnabled(call.argument<Boolean>("enabled") ?: false)
-                            result.success(true)
-                        }
-                        "setBands" -> {
-                            val values = call.argument<List<Double>>("bands") ?: emptyList()
-                            val eq = equalizer
-                            if (eq != null && values.size >= 5) {
-                                val range = eq.bandLevelRange
-                                for (i in 0 until minOf(eq.numberOfBands.toInt(), 5)) {
-                                    val level = (values[i] * 100).toInt()
-                                        .coerceIn(range[0].toInt(), range[1].toInt())
-                                    eq.setBandLevel(i.toShort(), level.toShort())
-                                }
-                            }
-                            result.success(true)
-                        }
-                        "setBassBoost" -> {
-                            val strength = call.argument<Double>("strength") ?: 0.0
-                            bassBoost?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
-                            result.success(true)
-                        }
-                        "setVirtualizer" -> {
-                            val strength = call.argument<Double>("strength") ?: 0.0
-                            virtualizer?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
-                            result.success(true)
-                        }
-                        "setReverb" -> {
-                            val preset = call.argument<Int>("preset") ?: 0
-                            reverb?.preset = when (preset) {
-                                1 -> PresetReverb.PRESET_SMALLROOM
-                                2 -> PresetReverb.PRESET_MEDIUMROOM
-                                3 -> PresetReverb.PRESET_LARGEROOM
-                                4 -> PresetReverb.PRESET_MEDIUMHALL
-                                5 -> PresetReverb.PRESET_LARGEHALL
-                                6 -> PresetReverb.PRESET_PLATE
-                                else -> PresetReverb.PRESET_NONE
-                            }
-                            result.success(true)
-                        }
-                        else -> result.notImplemented()
-                    }
-                } catch (e: Exception) {
-                    result.error("AUDIO_FX_ERROR", e.message, null)
-                }
-            }
-    }
+          class MainActivity : AudioServiceFragmentActivity() {{
+              private val channelName = "com.playit.pro/audio_fx"
+              private var equalizer: Equalizer? = null
+              private var bassBoost: BassBoost? = null
+              private var virtualizer: Virtualizer? = null
+              private var reverb: PresetReverb? = null
 
-    private fun createEffects(sessionId: Int) {
-        try {
-            equalizer = Equalizer(0, sessionId).apply { enabled = false }
-            bassBoost = BassBoost(0, sessionId).apply { enabled = false }
-            virtualizer = Virtualizer(0, sessionId).apply { enabled = false }
-            reverb = PresetReverb(0, sessionId).apply { enabled = false }
-        } catch (_: Exception) {
-            releaseEffects()
-        }
-    }
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+                      .setMethodCallHandler {{ call, result ->
+                          try {{
+                              when (call.method) {{
+                                  "init" -> {{
+                                      val sessionId = call.argument<Int>("sessionId") ?: 0
+                                      releaseEffects()
+                                      if (sessionId > 0) createEffects(sessionId)
+                                      result.success(true)
+                                  }}
+                                  "setEnabled" -> {{
+                                      setEffectsEnabled(call.argument<Boolean>("enabled") ?: false)
+                                      result.success(true)
+                                  }}
+                                  "setBands" -> {{
+                                      val values = call.argument<List<Number>>("bands") ?: emptyList()
+                                      val eq = equalizer
+                                      if (eq != null && values.size >= 5) {{
+                                          val range = eq.bandLevelRange
+                                          val count = minOf(eq.numberOfBands.toInt(), 5)
+                                          for (i in 0 until count) {{
+                                              val level = (values[i].toDouble() * 100.0).toInt()
+                                                  .coerceIn(range[0].toInt(), range[1].toInt())
+                                              eq.setBandLevel(i.toShort(), level.toShort())
+                                          }}
+                                      }}
+                                      result.success(true)
+                                  }}
+                                  "setBassBoost" -> {{
+                                      val strength = call.argument<Number>("strength")?.toDouble() ?: 0.0
+                                      bassBoost?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
+                                      result.success(true)
+                                  }}
+                                  "setVirtualizer" -> {{
+                                      val strength = call.argument<Number>("strength")?.toDouble() ?: 0.0
+                                      virtualizer?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
+                                      result.success(true)
+                                  }}
+                                  "setReverb" -> {{
+                                      val preset = call.argument<Int>("preset") ?: 0
+                                      val selected = when (preset) {{
+                                          1 -> PresetReverb.PRESET_SMALLROOM
+                                          2 -> PresetReverb.PRESET_MEDIUMROOM
+                                          3 -> PresetReverb.PRESET_LARGEROOM
+                                          4 -> PresetReverb.PRESET_MEDIUMHALL
+                                          5 -> PresetReverb.PRESET_LARGEHALL
+                                          6 -> PresetReverb.PRESET_PLATE
+                                          else -> PresetReverb.PRESET_NONE
+                                      }}
+                                      reverb?.setPreset(selected)
+                                      result.success(true)
+                                  }}
+                                  else -> result.notImplemented()
+                              }}
+                          }} catch (e: Exception) {{
+                              result.error("AUDIO_FX_ERROR", e.message, null)
+                          }}
+                      }}
+              }}
 
-    private fun setEffectsEnabled(enabled: Boolean) {
-        try { equalizer?.enabled = enabled } catch (_: Exception) {}
-        try { bassBoost?.enabled = enabled } catch (_: Exception) {}
-        try { virtualizer?.enabled = enabled } catch (_: Exception) {}
-        try { reverb?.enabled = enabled } catch (_: Exception) {}
-    }
+              private fun createEffects(sessionId: Int) {{
+                  try {{
+                      equalizer = Equalizer(0, sessionId).apply {{ enabled = false }}
+                      bassBoost = BassBoost(0, sessionId).apply {{ enabled = false }}
+                      virtualizer = Virtualizer(0, sessionId).apply {{ enabled = false }}
+                      reverb = PresetReverb(0, sessionId).apply {{ enabled = false }}
+                  }} catch (_: Exception) {{
+                      releaseEffects()
+                  }}
+              }}
 
-    private fun releaseEffects() {
-        try { equalizer?.release() } catch (_: Exception) {}
-        try { bassBoost?.release() } catch (_: Exception) {}
-        try { virtualizer?.release() } catch (_: Exception) {}
-        try { reverb?.release() } catch (_: Exception) {}
-        equalizer = null
-        bassBoost = null
-        virtualizer = null
-        reverb = null
-    }
+              private fun setEffectsEnabled(enabled: Boolean) {{
+                  try {{ equalizer?.enabled = enabled }} catch (_: Exception) {{}}
+                  try {{ bassBoost?.enabled = enabled }} catch (_: Exception) {{}}
+                  try {{ virtualizer?.enabled = enabled }} catch (_: Exception) {{}}
+                  try {{ reverb?.enabled = enabled }} catch (_: Exception) {{}}
+              }}
 
-    override fun onDestroy() {
-        releaseEffects()
-        super.onDestroy()
-    }
-}
-EOF
+              private fun releaseEffects() {{
+                  try {{ equalizer?.release() }} catch (_: Exception) {{}}
+                  try {{ bassBoost?.release() }} catch (_: Exception) {{}}
+                  try {{ virtualizer?.release() }} catch (_: Exception) {{}}
+                  try {{ reverb?.release() }} catch (_: Exception) {{}}
+                  equalizer = null
+                  bassBoost = null
+                  virtualizer = null
+                  reverb = null
+              }}
+
+              override fun onDestroy() {{
+                  releaseEffects()
+                  super.onDestroy()
+              }}
+          }}
+          '''
+
+          main_file.write_text(kotlin_source)
+          print(f"Generated {main_file} for package {package_name}")
+          PY
+
           flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
