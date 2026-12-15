@@ -55,16 +55,7 @@ jobs:
           PKG=$(sed -n 's/^package[[:space:]]*//p' "$MAIN_KT" | head -n 1)
 
           if [ -z "$PKG" ]; then
-            PKG=$(python3 - <<'PY'
-import re, glob
-for f in glob.glob("android/app/build.gradle*"):
-    s = open(f).read()
-    m = re.search(r"""namespace\s*=\s*["']([^"']+)["']""", s)
-    if m:
-        print(m.group(1))
-        break
-PY
-)
+            PKG=$(grep -hE '^[[:space:]]*namespace[[:space:]]*=' android/app/build.gradle* 2>/dev/null | head -n 1 | sed -E 's/.*=[[:space:]]*["'\'']([^"\'\'']+)["'\''].*/\1/' || true)
           fi
 
           if [ -z "$PKG" ]; then
