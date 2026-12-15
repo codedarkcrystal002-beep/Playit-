@@ -424,7 +424,7 @@ class _HomeShellState extends State<HomeShell> {
       fit: StackFit.expand,
       children: [
         if (widget.wallpaper != null)
-          Image.file(File(widget.wallpaper!), fit: BoxFit.cover)
+          Image(image: ResizeImage(FileImage(File(widget.wallpaper!)), width: 1080), fit: BoxFit.cover, filterQuality: FilterQuality.low)
         else
           Container(
             decoration: const BoxDecoration(
@@ -1062,14 +1062,28 @@ class AssetThumbWidget extends StatelessWidget {
   final int width;
   final int height;
   const AssetThumbWidget({super.key, required this.asset, required this.width, required this.height});
+  static final Map<String, Future<Uint8List?>> _thumbnailCache = {};
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Uint8List?>(
-      future: asset.thumbnailDataWithSize(ThumbnailSize(width, height)),
-      builder: (_, snap) {
-        if (snap.data != null) return Image.memory(snap.data!, fit: BoxFit.cover, gaplessPlayback: true);
-        return Container(color: Colors.white10, child: const Icon(Icons.video_file, color: Colors.white30));
-      },
+    if (_thumbnailCache.length >= 120) _thumbnailCache.remove(_thumbnailCache.keys.first);
+    final cacheKey = '${asset.id}_${width}x$height';
+    final future = _thumbnailCache.putIfAbsent(
+      cacheKey,
+      () => asset.thumbnailDataWithSize(ThumbnailSize(width, height)),
+    );
+    return RepaintBoundary(
+      child: FutureBuilder<Uint8List?>(
+        future: future,
+        builder: (_, snap) {
+          if (snap.data != null) {
+            return Image.memory(
+              snap.data!, fit: BoxFit.cover, gaplessPlayback: true,
+              cacheWidth: width, cacheHeight: height, filterQuality: FilterQuality.low,
+            );
+          }
+          return Container(color: Colors.white10, child: const Icon(Icons.video_file, color: Colors.white30));
+        },
+      ),
     );
   }
 }
@@ -1418,6 +1432,29 @@ class _PlaylistTabViewState extends State<PlaylistTabView> {
     );
   }
 
+  Future<void> _deletePlaylist(String name) async {
+    if (name == 'Favorites') return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.black,
+        title: const Text('Delete playlist?'),
+        content: Text('Delete "$name"? Media files will not be deleted.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Delete', style: TextStyle(color: widget.accent))),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final p = await SharedPreferences.getInstance();
+    final key = widget.isVid ? 'vid_playlists' : 'aud_playlists';
+    _names.remove(name);
+    await p.setStringList(key, _names);
+    await p.remove('${widget.isVid ? 'vpl_' : 'apl_'}$name');
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
@@ -1435,6 +1472,11 @@ class _PlaylistTabViewState extends State<PlaylistTabView> {
             leading: Icon(isFav ? Icons.favorite : Icons.playlist_play, color: widget.accent, size: 32),
             title: Text(name),
             subtitle: Text(isFav ? '$count items' : 'Tap to open', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+            trailing: isFav ? null : PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert, color: Colors.white70),
+              onSelected: (v) { if (v == 'delete') _deletePlaylist(name); },
+              itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Delete playlist'))],
+            ),
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(
