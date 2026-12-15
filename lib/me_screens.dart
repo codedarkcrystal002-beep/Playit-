@@ -13,11 +13,7 @@ import 'package:palette_generator/palette_generator.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import 'players.dart';
 
-class GlobalAudio {
-  static bool eqEnabled = false;
-  static List<double> eqBands = [0.0, 0.0, 0.0, 0.0, 0.0];
-  static final ja.AudioPlayer player = ja.AudioPlayer();
-}
+
 
 
 class MeTabScreen extends StatefulWidget {
