@@ -1,4 +1,4 @@
-name: Build MyPlayit APK
+    name: Build MyPlayit APK
 
 on:
   push:
@@ -15,18 +15,65 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Setup Project & Mirror
+      - name: Setup Project, Manifest & AudioFX
         run: |
           flutter create . --platforms=android
-          [ -f android/settings.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/maven.google.com" }/g' android/settings.gradle
-          [ -f android/settings.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/maven.google.com")/g' android/settings.gradle.kts
-          [ -f android/build.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/maven.google.com" }/g' android/build.gradle
-          [ -f android/build.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/maven.google.com")/g' android/build.gradle.kts
+          [ -f android/settings.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/https://google.com" }/g' android/settings.gradle
+          [ -f android/settings.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/https://google.com")/g' android/settings.gradle.kts
+          [ -f android/build.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/https://google.com" }/g' android/build.gradle
+          [ -f android/build.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/https://google.com")/g' android/build.gradle.kts
 
+          python3 - << 'PYEOF'
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r") as f:
+              content = f.read()
+
+          permissions = """
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+          """
+
+          services = """
+                  <service
+                      android:name="com.ryanheise.audioservice.AudioService"
+                      android:foregroundServiceType="mediaPlayback"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.media.browse.MediaBrowserService" />
+                      </intent-filter>
+                  </service>
+                  <receiver
+                      android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MEDIA_BUTTON" />
+                      </intent-filter>
+                  </receiver>
+                  <activity
+                      android:name="com.yalantis.ucrop.UCropActivity"
+                      android:screenOrientation="portrait"
+                      android:theme="@style/Theme.AppCompat.Light.NoActionBar"/>
+          """
+
+          content = content.replace("<application", permissions + "\n    <application", 1)
+          content = content.replace("</application>", services + "\n    </application>", 1)
+
+          with open(manifest_path, "w") as f:
+              f.write(content)
+          PYEOF
 
           MAIN_KT=$(find android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
           PKG=$(grep -oE 'package="[^"]+"' android/app/src/main/AndroidManifest.xml | head -n 1 | sed 's/package="//;s/"//')
-          [ -z "$PKG" ] && PKG="com.playit.app"
+          [ -z "$PKG" ] && PKG="com.example.playit_pro"
           mkdir -p "android/app/src/main/kotlin/$(echo "$PKG" | tr '.' '/')"
           TARGET_KT="android/app/src/main/kotlin/$(echo "$PKG" | tr '.' '/')/MainActivity.kt"
 
@@ -147,7 +194,7 @@ jobs:
                       5 -> PresetReverb.PRESET_LARGEHALL
                       6 -> PresetReverb.PRESET_PLATE
                       else -> PresetReverb.PRESET_NONE
-                  }
+                                      }
                   runCatching {
                       rev.preset = presetShort
                       rev.enabled = isFxEnabled && presetShort != PresetReverb.PRESET_NONE
@@ -174,3 +221,4 @@ jobs:
         with:
           name: MyPlayit-App
           path: build/app/outputs/flutter-apk/app-release.apk
+          
