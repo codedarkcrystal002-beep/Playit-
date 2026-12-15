@@ -1,0 +1,176 @@
+name: Build MyPlayit APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Setup Project & Mirror
+        run: |
+          flutter create . --platforms=android
+          [ -f android/settings.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/maven.google.com" }/g' android/settings.gradle
+          [ -f android/settings.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/maven.google.com")/g' android/settings.gradle.kts
+          [ -f android/build.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/maven.google.com" }/g' android/build.gradle
+          [ -f android/build.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/maven.google.com")/g' android/build.gradle.kts
+
+
+          MAIN_KT=$(find android/app/src/main/kotlin -name "MainActivity.kt" | head -n 1)
+          PKG=$(grep -oE 'package="[^"]+"' android/app/src/main/AndroidManifest.xml | head -n 1 | sed 's/package="//;s/"//')
+          [ -z "$PKG" ] && PKG="com.playit.app"
+          mkdir -p "android/app/src/main/kotlin/$(echo "$PKG" | tr '.' '/')"
+          TARGET_KT="android/app/src/main/kotlin/$(echo "$PKG" | tr '.' '/')/MainActivity.kt"
+
+          cat << 'EOF' > "$TARGET_KT"
+          package PKG_PLACEHOLDER
+
+          import android.media.audiofx.BassBoost
+          import android.media.audiofx.Equalizer
+          import android.media.audiofx.PresetReverb
+          import android.media.audiofx.Virtualizer
+          import com.ryanheise.audioservice.AudioServiceFragmentActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : AudioServiceFragmentActivity() {
+              private val channelName = "com.playit.pro/audio_fx"
+              private var equalizer: Equalizer? = null
+              private var bassBoost: BassBoost? = null
+              private var virtualizer: Virtualizer? = null
+              private var reverb: PresetReverb? = null
+              private var isFxEnabled: Boolean = false
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+                      .setMethodCallHandler { call, result ->
+                          when (call.method) {
+                              "init" -> {
+                                  val sessionId = (call.argument<Int>("sessionId") ?: 0).let { if (it > 0) it else 0 }
+                                  initEffects(sessionId)
+                                  result.success(true)
+                              }
+                              "setEnabled" -> {
+                                  val enabled = call.argument<Boolean>("enabled") ?: false
+                                  isFxEnabled = enabled
+                                  equalizer?.enabled = enabled
+                                  bassBoost?.enabled = enabled
+                                  virtualizer?.enabled = enabled
+                                  reverb?.enabled = enabled && (reverb?.preset != PresetReverb.PRESET_NONE)
+                                  result.success(true)
+                              }
+                              "setBands" -> {
+                                  val bands = call.argument<List<Double>>("bands") ?: emptyList()
+                                  applyBands(bands)
+                                  result.success(true)
+                              }
+                              "setBassBoost" -> {
+                                  val strength = (call.argument<Double>("strength") ?: 0.0).coerceIn(0.0, 1.0)
+                                  bassBoost?.setStrength((strength * 1000).toInt().toShort())
+                                  bassBoost?.enabled = isFxEnabled && strength > 0.0
+                                  result.success(true)
+                              }
+                              "setVirtualizer" -> {
+                                  val strength = (call.argument<Double>("strength") ?: 0.0).coerceIn(0.0, 1.0)
+                                  virtualizer?.setStrength((strength * 1000).toInt().toShort())
+                                  virtualizer?.enabled = isFxEnabled && strength > 0.0
+                                  result.success(true)
+                              }
+                              "setReverb" -> {
+                                  val presetIndex = call.argument<Int>("preset") ?: 0
+                                  applyReverb(presetIndex)
+                                  result.success(true)
+                              }
+                              else -> result.notImplemented()
+                          }
+                      }
+              }
+
+              private fun releaseEffects() {
+                  runCatching { equalizer?.release() }
+                  runCatching { bassBoost?.release() }
+                  runCatching { virtualizer?.release() }
+                  runCatching { reverb?.release() }
+                  equalizer = null
+                  bassBoost = null
+                  virtualizer = null
+                  reverb = null
+              }
+
+              private fun initEffects(sessionId: Int) {
+                  releaseEffects()
+                  for (targetSession in listOf(sessionId, 0).distinct()) {
+                      val ok = runCatching {
+                          equalizer = Equalizer(100, targetSession).apply { enabled = isFxEnabled }
+                          bassBoost = BassBoost(100, targetSession).apply { enabled = isFxEnabled }
+                          virtualizer = Virtualizer(100, targetSession).apply { enabled = isFxEnabled }
+                          reverb = PresetReverb(100, targetSession).apply {
+                              preset = PresetReverb.PRESET_NONE
+                              enabled = false
+                          }
+                      }.isSuccess
+                      if (ok && equalizer != null) return
+                  }
+              }
+
+              private fun applyBands(bands: List<Double>) {
+                  val eq = equalizer ?: return
+                  val numBands = eq.numberOfBands.toInt()
+                  val range = eq.bandLevelRange
+                  val minLevel = range[0].toInt()
+                  val maxLevel = range[1].toInt()
+                  for (i in 0 until numBands) {
+                      val dbVal = if (i < bands.size) bands[i] else 0.0
+                      val mb = (dbVal * 100.0).toInt().coerceIn(minLevel, maxLevel).toShort()
+                      runCatching { eq.setBandLevel(i.toShort(), mb) }
+                  }
+                  eq.enabled = isFxEnabled
+              }
+
+              private fun applyReverb(index: Int) {
+                  val rev = reverb ?: return
+                  val presetShort: Short = when (index) {
+                      1 -> PresetReverb.PRESET_SMALLROOM
+                      2 -> PresetReverb.PRESET_MEDIUMROOM
+                      3 -> PresetReverb.PRESET_LARGEROOM
+                      4 -> PresetReverb.PRESET_MEDIUMHALL
+                      5 -> PresetReverb.PRESET_LARGEHALL
+                      6 -> PresetReverb.PRESET_PLATE
+                      else -> PresetReverb.PRESET_NONE
+                  }
+                  runCatching {
+                      rev.preset = presetShort
+                      rev.enabled = isFxEnabled && presetShort != PresetReverb.PRESET_NONE
+                  }
+              }
+
+              override fun onDestroy() {
+                  releaseEffects()
+                  super.onDestroy()
+              }
+          }
+          EOF
+          sed -i "s/PKG_PLACEHOLDER/$PKG/" "$TARGET_KT"
+          [ -n "$MAIN_KT" ] && [ "$MAIN_KT" != "$TARGET_KT" ] && rm -f "$MAIN_KT"
+
+      - name: Generate Logo & Build APK
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter build apk --release --no-tree-shake-icons
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyPlayit-App
+          path: build/app/outputs/flutter-apk/app-release.apk
