@@ -506,6 +506,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   BoxFit _fit = BoxFit.contain;
   int _loopMode = 2; // 0: shuffle, 1: loop one, 2: next, 3: random
   double _brightness = 0.5;
+  double _brightnessBeforeNightMode = 0.5;
   double _volume = 0.5;
   bool _nightMode = false;
   double _audioSyncOffsetSec = 0.0;
@@ -534,8 +535,10 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _localFavIds = Set<String>.from(widget.favIds);
     _player = Player();
     if (_player.platform is NativePlayer) {
-      (_player.platform as NativePlayer).setProperty('hwdec', 'auto-copy');
-      (_player.platform as NativePlayer).setProperty('vd-lavc-dr', 'no');
+      // Allow mpv to select the device's supported hardware decoder (including 4K paths).
+      // Actual maximum resolution and codecs still depend on the Android device and file codec.
+      (_player.platform as NativePlayer).setProperty('hwdec', 'auto');
+      (_player.platform as NativePlayer).setProperty('vd-lavc-dr', 'yes');
       (_player.platform as NativePlayer).setProperty('demuxer-max-bytes', '67108864');
     }
     _videoCtrl = VideoController(_player);
@@ -636,6 +639,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   Future<void> _initDeviceHardware() async {
     try {
       _brightness = await ScreenBrightness().application;
+      _brightnessBeforeNightMode = _brightness;
     } catch (_) {}
     try {
       VolumeController.instance.showSystemUI = false;
@@ -847,50 +851,54 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     final audios = _player.state.tracks.audio;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1A1E15),
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => StatefulBuilder(
         builder: (stCtx, setModal) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    IconButton(
-                      icon: const Icon(Icons.chevron_left_rounded, color: Colors.white),
-                      onPressed: () => Navigator.pop(ctx),
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left_rounded, color: Colors.white),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                        const Text('Audio track', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
+                      ],
                     ),
-                    const Text('Audio track', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-                  ],
-                ),
-                ListTile(
-                  dense: true,
-                  leading: Icon(
-                    _player.state.track.audio.id == 'no' ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-                    color: _player.state.track.audio.id == 'no' ? widget.accent : Colors.white54,
-                  ),
-                  title: const Text('None', style: TextStyle(color: Colors.white)),
-                  onTap: () {
-                    _player.setAudioTrack(AudioTrack.no());
-                    setModal(() {});
-                  },
-                ),
-                ListTile(
-                  dense: true,
-                  leading: Icon(
-                    _player.state.track.audio.id == 'auto' ? Icons.radio_button_checked : Icons.radio_button_unchecked,
-                    color: _player.state.track.audio.id == 'auto' ? widget.accent : Colors.white54,
-                  ),
-                  title: const Text('Default', style: TextStyle(color: Colors.white)),
-                  onTap: () {
-                    _player.setAudioTrack(AudioTrack.auto());
-                    setModal(() {});
-                  },
-                ),
-                ...audios.where((a) => a.id != 'auto' && a.id != 'no').map(
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        _player.state.track.audio.id == 'no' ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                        color: _player.state.track.audio.id == 'no' ? widget.accent : Colors.white54,
+                      ),
+                      title: const Text('None', style: TextStyle(color: Colors.white)),
+                      onTap: () {
+                        _player.setAudioTrack(AudioTrack.no());
+                        setModal(() {});
+                      },
+                    ),
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        _player.state.track.audio.id == 'auto' ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                        color: _player.state.track.audio.id == 'auto' ? widget.accent : Colors.white54,
+                      ),
+                      title: const Text('Default', style: TextStyle(color: Colors.white)),
+                      onTap: () {
+                        _player.setAudioTrack(AudioTrack.auto());
+                        setModal(() {});
+                      },
+                    ),
+                    ...audios.where((a) => a.id != 'auto' && a.id != 'no').map(
                       (a) => ListTile(
                         dense: true,
                         leading: Icon(
@@ -904,39 +912,44 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                         },
                       ),
                     ),
-                const Divider(color: Colors.white12),
-                Row(
-                  children: [
-                    const Text('Sync adjust', style: TextStyle(color: Colors.white, fontSize: 15)),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.remove_circle_outline, color: Colors.white70),
-                      onPressed: () {
-                        _applyAudioSyncOffset(_audioSyncOffsetSec - 0.1);
-                        setModal(() {});
-                      },
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white10,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '${_audioSyncOffsetSec >= 0 ? '' : ''}${_audioSyncOffsetSec.toStringAsFixed(1)}s',
-                        style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.add_circle_outline, color: Colors.white70),
-                      onPressed: () {
-                        _applyAudioSyncOffset(_audioSyncOffsetSec + 0.1);
-                        setModal(() {});
-                      },
+                    const Divider(color: Colors.white12),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text('Sync adjust', style: TextStyle(color: Colors.white, fontSize: 15)),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline, color: Colors.white70),
+                          onPressed: () {
+                            _applyAudioSyncOffset(_audioSyncOffsetSec - 0.1);
+                            setModal(() {});
+                          },
+                        ),
+                        Container(
+                          constraints: const BoxConstraints(minWidth: 64),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.white10,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${_audioSyncOffsetSec.toStringAsFixed(1)}s',
+                            style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline, color: Colors.white70),
+                          onPressed: () {
+                            _applyAudioSyncOffset(_audioSyncOffsetSec + 0.1);
+                            setModal(() {});
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1186,9 +1199,18 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                     Switch(
                       value: _nightMode,
                       activeColor: widget.accent,
-                      onChanged: (val) {
+                      onChanged: (val) async {
+                        if (val) {
+                          _brightnessBeforeNightMode = _brightness;
+                        }
                         setModal(() => _nightMode = val);
                         setState(() => _nightMode = val);
+                        final targetBrightness = val
+                            ? min(_brightness, 0.25)
+                            : _brightnessBeforeNightMode;
+                        try {
+                          await ScreenBrightness().setApplicationScreenBrightness(targetBrightness);
+                        } catch (_) {}
                         _showToast(val ? 'Night mode ON' : 'Night mode OFF');
                       },
                     ),
@@ -1361,12 +1383,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                 controls: NoVideoControls,
               ),
             ),
-            if (_nightMode)
-              IgnorePointer(
-                child: Container(
-                  color: const Color(0xFFFF9800).withValues(alpha: 0.22),
-                ),
-              ),
             if (_subtitleText.isNotEmpty)
               Positioned(
                 bottom: _showControls ? 95 : 28,
