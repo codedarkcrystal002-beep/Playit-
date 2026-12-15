@@ -54,12 +54,12 @@ class PlayitEqualizerController {
     final p = await SharedPreferences.getInstance();
     enabled = p.getBool('eq_enabled') ?? false;
     preset = p.getString('eq_preset') ?? 'Normal';
-    reverbIndex = (p.getInt('eq_reverb') ?? 0).clamp(0, reverbNames.length - 1);
-    bassBoost = (p.getDouble('eq_bass') ?? 0.0).clamp(0.0, 1.0);
-    virtualizer = (p.getDouble('eq_virt') ?? 0.0).clamp(0.0, 1.0);
+    reverbIndex = (p.getInt('eq_reverb') ?? 0).clamp(0, reverbNames.length - 1).toInt();
+    bassBoost = (p.getDouble('eq_bass') ?? 0.0).clamp(0.0, 1.0).toDouble();
+    virtualizer = (p.getDouble('eq_virt') ?? 0.0).clamp(0.0, 1.0).toDouble();
     final raw = p.getStringList('eq_bands');
     if (raw != null && raw.length == 5) {
-      bands = raw.map((e) => (double.tryParse(e) ?? 0.0).clamp(-12.0, 12.0)).toList();
+      bands = raw.map((e) => (double.tryParse(e) ?? 0.0).clamp(-12.0, 12.0).toDouble()).toList();
     }
   }
 
@@ -305,6 +305,286 @@ class PlayitEqualizerController {
   }
 }
 
+
+// Video Equalizer is intentionally separate from the Android music Equalizer.
+// It applies MPV/FFmpeg audio filters only to the current video Player.
+class PlayitVideoEqualizerController {
+  static bool enabled = false;
+  static String preset = 'Normal';
+  static List<double> bands = [0, 0, 0, 0, 0];
+  static double bassBoost = 0;
+  static double virtualizer = 0;
+  static int reverbIndex = 0;
+  static const List<String> reverbNames = ['None', 'Small Room', 'Medium Room', 'Large Room', 'Medium Hall', 'Large Hall', 'Plate'];
+  static const List<int> frequencies = [60, 230, 910, 3600, 14000];
+  static const List<String> labels = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'];
+
+  static Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    enabled = p.getBool('video_eq_enabled') ?? false;
+    preset = p.getString('video_eq_preset') ?? 'Normal';
+    bassBoost = (p.getDouble('video_eq_bass') ?? 0).clamp(0.0, 1.0).toDouble();
+    virtualizer = (p.getDouble('video_eq_virtualizer') ?? 0).clamp(0.0, 1.0).toDouble();
+    reverbIndex = (p.getInt('video_eq_reverb') ?? 0).clamp(0, reverbNames.length - 1).toInt();
+    final raw = p.getStringList('video_eq_bands');
+    if (raw != null && raw.length == 5) {
+      bands = raw.map((v) => (double.tryParse(v) ?? 0).clamp(-12.0, 12.0).toDouble()).toList();
+    }
+  }
+
+  static Future<void> save(Player player) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('video_eq_enabled', enabled);
+    await p.setString('video_eq_preset', preset);
+    await p.setDouble('video_eq_bass', bassBoost);
+    await p.setDouble('video_eq_virtualizer', virtualizer);
+    await p.setInt('video_eq_reverb', reverbIndex);
+    await p.setStringList('video_eq_bands', bands.map((v) => v.toStringAsFixed(2)).toList());
+    await apply(player);
+  }
+
+  static Future<void> apply(Player player) async {
+    if (player.platform is! NativePlayer) return;
+    if (!enabled) {
+      await (player.platform as NativePlayer).setProperty('af', '');
+      return;
+    }
+    final filters = <String>[];
+    for (var i = 0; i < bands.length; i++) {
+      final gain = bands[i].clamp(-12.0, 12.0).toDouble();
+      if (gain.abs() >= 0.05) {
+        filters.add('equalizer=f=${frequencies[i]}:width_type=o:width=1:g=${gain.toStringAsFixed(2)}');
+      }
+    }
+    if (bassBoost > 0.001) {
+      filters.add('bass=f=80:width_type=o:width=1:g=${(bassBoost * 12).toStringAsFixed(2)}');
+    }
+    if (virtualizer > 0.001) {
+      filters.add('extrastereo=m=${(1.0 + virtualizer).toStringAsFixed(2)}');
+    }
+    if (reverbIndex > 0) {
+      final delay = 35 + (reverbIndex * 25);
+      final decay = (0.20 + reverbIndex * 0.08).clamp(0.0, 0.75).toDouble();
+      filters.add('aecho=0.8:0.88:$delay:${decay.toStringAsFixed(2)}');
+    }
+    final value = filters.isEmpty ? '' : 'lavfi=[${filters.join(',')}]';
+    await (player.platform as NativePlayer).setProperty('af', value);
+  }
+
+
+  static Future<void> selectPreset(String name, Player player) async {
+    final values = PlayitEqualizerController.presets[name];
+    if (values != null) bands = List<double>.from(values);
+    preset = name;
+    await save(player);
+  }
+  static void showSheet(BuildContext context, Color accent, Player player) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF181B15),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setModal) {
+          final presetKeys = ['Custom', ...PlayitEqualizerController.presets.keys];
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.chevron_left_rounded, color: Colors.white),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                      const Text(
+                        'Equalizer',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                      ),
+                      const Spacer(),
+                      Text(
+                        enabled ? 'ON' : 'OFF',
+                        style: TextStyle(
+                          color: enabled ? accent : Colors.white54,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Switch(
+                        value: enabled,
+                        activeColor: accent,
+                        onChanged: (v) async {
+                          setModal(() => enabled = v);
+                          await save(player);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 38,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: presetKeys.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (_, i) {
+                        final pName = presetKeys[i];
+                        final selected = preset == pName;
+                        return ChoiceChip(
+                          label: Text(pName),
+                          selected: selected,
+                          selectedColor: accent,
+                          backgroundColor: Colors.white10,
+                          labelStyle: TextStyle(
+                            color: selected ? Colors.black : Colors.white,
+                            fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                          ),
+                          onSelected: (_) async {
+                            if (pName == 'Custom') {
+                              setModal(() => preset = 'Custom');
+                              await save(player);
+                            } else {
+                              await selectPreset(pName, player);
+                              setModal(() {});
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: List.generate(5, (i) {
+                      return Column(
+                        children: [
+                          SizedBox(
+                            height: 155,
+                            child: RotatedBox(
+                              quarterTurns: -1,
+                              child: SliderTheme(
+                                data: SliderTheme.of(ctx).copyWith(
+                                  trackHeight: 3,
+                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                                ),
+                                child: Slider(
+                                  min: -12.0,
+                                  max: 12.0,
+                                  value: bands[i].clamp(-12.0, 12.0).toDouble(),
+                                  activeColor: enabled ? accent : Colors.white38,
+                                  inactiveColor: Colors.white24,
+                                  onChanged: (v) async {
+                                    setModal(() {
+                                      bands[i] = v;
+                                      preset = 'Custom';
+                                    });
+                                    await save(player);
+                                  },
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            labels[i],
+                            style: const TextStyle(fontSize: 11, color: Colors.white70),
+                          ),
+                        ],
+                      );
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Reverb', style: TextStyle(color: Colors.white70, fontSize: 14)),
+                      DropdownButton<int>(
+                        value: reverbIndex,
+                        dropdownColor: const Color(0xFF22271E),
+                        underline: const SizedBox.shrink(),
+                        items: List.generate(
+                          reverbNames.length,
+                          (i) => DropdownMenuItem(
+                            value: i,
+                            child: Text(
+                              reverbNames[i],
+                              style: TextStyle(color: i == 0 ? Colors.white70 : accent),
+                            ),
+                          ),
+                        ),
+                        onChanged: (val) async {
+                          if (val == null) return;
+                          setModal(() => reverbIndex = val);
+                          await save(player);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'BassBooster (${(bassBoost * 100).round()}%)',
+                              style: const TextStyle(fontSize: 12, color: Colors.white70),
+                            ),
+                            Slider(
+                              min: 0.0,
+                              max: 1.0,
+                              value: bassBoost,
+                              activeColor: accent,
+                              inactiveColor: Colors.white24,
+                              onChanged: (v) async {
+                                setModal(() => bassBoost = v);
+                                await save(player);
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Virtualizer (${(virtualizer * 100).round()}%)',
+                              style: const TextStyle(fontSize: 12, color: Colors.white70),
+                            ),
+                            Slider(
+                              min: 0.0,
+                              max: 1.0,
+                              value: virtualizer,
+                              activeColor: accent,
+                              inactiveColor: Colors.white24,
+                              onChanged: (v) async {
+                                setModal(() => virtualizer = v);
+                                await save(player);
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class GlobalAudio {
   static final ja.AudioPlayer player = ja.AudioPlayer();
   static final ValueNotifier<AssetEntity?> currentSong = ValueNotifier<AssetEntity?>(null);
@@ -414,6 +694,17 @@ class GlobalAudio {
     await player.setShuffleModeEnabled(playMode == 2);
     await applyEqualizer();
     await player.play();
+  }
+
+  static Future<void> refreshNotificationArtwork() async {
+    if (queue.isEmpty) return;
+    final current = (player.currentIndex ?? index).clamp(0, queue.length - 1).toInt();
+    final wasPlaying = player.playing;
+    final position = player.position;
+    await player.pause();
+    await playList(queue, current);
+    await player.seek(position);
+    if (!wasPlaying) await player.pause();
   }
 
   static Future<void> stopAndClose() async {
@@ -668,6 +959,8 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       _audioSyncOffsetSec = 0.0;
     });
     await _player.open(Media(f.path), play: true);
+    await PlayitVideoEqualizerController.load();
+    await PlayitVideoEqualizerController.apply(_player);
   }
 
   void _showToast(String msg) {
@@ -1059,14 +1352,10 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                       icon: Icons.tune_rounded,
                       label: 'Equalizer',
                       accent: widget.accent,
-                      active: PlayitEqualizerController.enabled,
+                      active: PlayitVideoEqualizerController.enabled,
                       onTap: () {
                         Navigator.pop(ctx);
-                        PlayitEqualizerController.showSheet(
-                          context,
-                          widget.accent,
-                          audioSessionId: GlobalAudio.player.androidAudioSessionId,
-                        );
+                        PlayitVideoEqualizerController.showSheet(context, widget.accent, _player);
                       },
                     ),
                     _menuActionBtn(
@@ -1164,10 +1453,16 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                         activeColor: widget.accent,
                         inactiveColor: Colors.white24,
                         onChanged: (v) async {
-                          setModal(() => _brightness = v);
-                          setState(() => _brightness = v);
+                          setModal(() {
+                            _brightness = v;
+                            if (_nightMode) _brightnessBeforeNightMode = v;
+                          });
+                          setState(() {
+                            _brightness = v;
+                            if (_nightMode) _brightnessBeforeNightMode = v;
+                          });
                           try {
-                            await ScreenBrightness().setApplicationScreenBrightness(v);
+                            await ScreenBrightness().setApplicationScreenBrightness(_nightMode ? min(v, 0.25).toDouble() : v);
                           } catch (_) {}
                         },
                       ),
@@ -1206,7 +1501,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                         setModal(() => _nightMode = val);
                         setState(() => _nightMode = val);
                         final targetBrightness = val
-                            ? min(_brightness, 0.25)
+                            ? min(_brightness, 0.25).toDouble()
                             : _brightnessBeforeNightMode;
                         try {
                           await ScreenBrightness().setApplicationScreenBrightness(targetBrightness);
@@ -1353,16 +1648,17 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
           final w = MediaQuery.of(context).size.width;
           final delta = -d.delta.dy / 220;
           if (d.localPosition.dx < w * 0.5) {
-            _brightness = (_brightness + delta).clamp(0.0, 1.0);
+            _brightness = (_brightness + delta).clamp(0.0, 1.0).toDouble();
+            if (_nightMode) _brightnessBeforeNightMode = _brightness;
             try {
-              await ScreenBrightness().setApplicationScreenBrightness(_brightness);
+              await ScreenBrightness().setApplicationScreenBrightness(_nightMode ? min(_brightness, 0.25).toDouble() : _brightness);
             } catch (_) {}
             setState(() {
               _gestureIcon = Icons.brightness_6_rounded;
               _gestureText = '${(_brightness * 100).round()}%';
             });
           } else {
-            _volume = (_volume + delta).clamp(0.0, 1.0);
+            _volume = (_volume + delta).clamp(0.0, 1.0).toDouble();
             try {
               VolumeController.instance.setVolume(_volume);
             } catch (_) {}
@@ -1377,10 +1673,21 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
           alignment: Alignment.center,
           children: [
             Center(
-              child: Video(
-                controller: _videoCtrl,
-                fit: _fit,
-                controls: NoVideoControls,
+              child: Stack(
+                fit: StackFit.passthrough,
+                children: [
+                  Video(
+                    controller: _videoCtrl,
+                    fit: _fit,
+                    controls: NoVideoControls,
+                  ),
+                  if (_nightMode)
+                    const Positioned.fill(
+                      child: IgnorePointer(
+                        child: ColoredBox(color: Color(0x66000000)),
+                      ),
+                    ),
+                ],
               ),
             ),
             if (_subtitleText.isNotEmpty)
