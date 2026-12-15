@@ -880,19 +880,39 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                         onPressed: () => _unhide(i),
                       ),
                       onTap: () async {
+                        final privateFile = File(parts[0]);
+                        if (!await privateFile.exists()) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Private media file not found')),
+                          );
+                          return;
+                        }
                         if (isVid) {
+                          if (!mounted) return;
                           Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (_) => Scaffold(
-                                appBar: AppBar(title: Text(name)),
-                                body: Center(child: Text(parts[0])),
+                              builder: (_) => SwipeVideoPlayer(
+                                file: privateFile,
+                                title: name,
+                                accent: widget.accent,
                               ),
                             ),
                           );
                         } else {
-                          await GlobalAudio.player.setFilePath(parts[0]);
-                          await GlobalAudio.player.play();
+                          try {
+                            await GlobalAudio.player.setAudioSource(
+                              ja.AudioSource.uri(
+                                Uri.file(privateFile.path),
+                              ),
+                            );
+                            await GlobalAudio.player.play();
+                          } catch (e) {
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Unable to play private audio: $e')),
+                            );
+                          }
                         }
                       },
                     );
