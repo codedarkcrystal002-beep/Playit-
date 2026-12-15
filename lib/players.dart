@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
@@ -509,6 +510,8 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   bool _nightMode = false;
   double _audioSyncOffsetSec = 0.0;
   bool _capturingFrame = false;
+  DateTime _lastPositionUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+  String? _externalSubtitleName;
   String? _gestureText;
   IconData? _gestureIcon;
   String? _toastMsg;
@@ -561,21 +564,20 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.position.listen((p) {
       if (!mounted) return;
       if (!_isSeeking) _pos = p;
+      String? found;
       if (_subs.isNotEmpty) {
         final ms = p.inMilliseconds;
-        String? found;
-        for (final s in _subs) {
-          if (ms >= s['start'] && ms <= s['end']) {
-            found = s['text'];
-            break;
-          }
-        }
-        if (found != _subtitleText) {
-          setState(() => _subtitleText = found ?? '');
-          return;
+        for (final sub in _subs) {
+          if (ms >= sub['start'] && ms <= sub['end']) { found = sub['text']; break; }
         }
       }
-      setState(() {});
+      final subtitleChanged = (found ?? '') != _subtitleText;
+      final now = DateTime.now();
+      // Keep the video clock accurate, but rebuild controls at most 4 times per second.
+      if (subtitleChanged || now.difference(_lastPositionUiUpdate).inMilliseconds >= 250) {
+        _lastPositionUiUpdate = now;
+        setState(() { if (_subs.isNotEmpty) _subtitleText = found ?? ''; });
+      }
     }));
     _subsList.add(_player.stream.duration.listen((d) {
       if (mounted && d > Duration.zero) setState(() => _dur = d);
@@ -685,8 +687,11 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       final customDir = prefs.getString('capture_dir') ?? '/storage/emulated/0/Pictures/PLAYit_Captures';
       final dir = Directory(customDir);
       if (!await dir.exists()) await dir.create(recursive: true);
-      final file = File('${dir.path}/Capture_${DateTime.now().millisecondsSinceEpoch}.jpg');
-      await file.writeAsBytes(bytes, flush: false);
+      final filePath = '${dir.path}/Capture_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      // Keep disk I/O off the UI isolate so the player stays responsive.
+      await Isolate.run(() async {
+        await File(filePath).writeAsBytes(bytes, flush: false);
+      });
       _showToast('Frame captured!');
     } catch (_) {
       _showToast('Capture failed');
@@ -748,6 +753,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
 
       setState(() {
         _subs = parsed;
+        _externalSubtitleName = file.path.split(Platform.pathSeparator).last;
         _subtitleText = '';
       });
       _showToast(parsed.isNotEmpty ? 'Subtitle loaded (${parsed.length} lines)' : 'Subtitle applied');
@@ -787,12 +793,31 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   setState(() {
                     _subs.clear();
                     _subtitleText = '';
+                    _externalSubtitleName = null;
                   });
                   _player.setSubtitleTrack(SubtitleTrack.no());
                   Navigator.pop(ctx);
                   _showToast('Subtitles OFF');
                 },
               ),
+              ..._player.state.tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').map((track) => ListTile(
+                dense: true,
+                title: Text(track.title ?? track.language ?? 'Embedded subtitle ${track.id}', style: const TextStyle(color: Colors.white)),
+                trailing: _player.state.track.subtitle.id == track.id ? Icon(Icons.check_circle, color: widget.accent) : null,
+                onTap: () {
+                  setState(() { _subs.clear(); _subtitleText = ''; _externalSubtitleName = null; });
+                  _player.setSubtitleTrack(track);
+                  Navigator.pop(ctx);
+                },
+              )),
+              if (_externalSubtitleName != null)
+                ListTile(
+                  dense: true,
+                  title: Text(_externalSubtitleName!, style: const TextStyle(color: Colors.white)),
+                  subtitle: const Text('External subtitle', style: TextStyle(color: Colors.white54)),
+                  trailing: Icon(Icons.check_circle, color: widget.accent),
+                  onTap: () { _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); },
+                ),
               ListTile(
                 title: const Text('Select files', style: TextStyle(color: Colors.white)),
                 trailing: Icon(Icons.folder_open_rounded, color: widget.accent),
@@ -1737,13 +1762,17 @@ class _VinylAudioPlayerState extends State<VinylAudioPlayer> with TickerProvider
                                     boxShadow: [BoxShadow(color: widget.accent.withValues(alpha: 0.25), blurRadius: 20)],
                                   ),
                                   child: Center(
-                                    child: Container(
-                                      width: 132,
-                                      height: 132,
-                                      decoration: const BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: Colors.black,
-                                      ),
+                                    child: ClipOval(
+                                      child: (_songArts[song.id] != null && File(_songArts[song.id]!).existsSync())
+                                          ? Image(
+                                              image: ResizeImage(FileImage(File(_songArts[song.id]!)), width: 400),
+                                              width: 132, height: 132, fit: BoxFit.cover,
+                                            )
+                                          : Container(
+                                              width: 132, height: 132,
+                                              decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.black),
+                                              child: Icon(Icons.music_note_rounded, color: widget.accent, size: 42),
+                                            ),
                                     ),
                                   ),
                                 ),
