@@ -23,7 +23,8 @@ Future<void> main() async {
   await JustAudioBackground.init(
     androidNotificationChannelId: 'com.playit.pro.channel.audio',
     androidNotificationChannelName: 'PLAYit Pro Audio',
-    androidNotificationOngoing: false,
+    // Keep the media notification visible while audio is playing.
+    androidNotificationOngoing: true,
     androidStopForegroundOnPause: false,
     notificationColor: const Color(0xFFFF4D6D),
   );
