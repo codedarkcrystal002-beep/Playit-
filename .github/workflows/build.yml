@@ -18,16 +18,10 @@ jobs:
       - name: Setup Project, Manifest & AudioFX
         run: |
           flutter create . --platforms=android
-          [ -f android/settings.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/https://google.com" }/g' android/settings.gradle
-          [ -f android/settings.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/https://google.com")/g' android/settings.gradle.kts
-          [ -f android/build.gradle ] && sed -i 's/mavenCentral()/mavenCentral(); maven { url "https:\/\/https://google.com" }/g' android/build.gradle
-          [ -f android/build.gradle.kts ] && sed -i 's/mavenCentral()/mavenCentral(); maven(url = "https:\/\/https://google.com")/g' android/build.gradle.kts
-
           python3 - << 'PYEOF'
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r") as f:
               content = f.read()
-
           permissions = """
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
