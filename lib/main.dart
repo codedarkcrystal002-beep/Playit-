@@ -282,6 +282,9 @@ class _HomeShellState extends State<HomeShell> {
     await p.setStringList('art_keys', keys.toList());
     await p.setString('art_$id', dest);
     setState(() => _songArts[id] = dest);
+    if (GlobalAudio.currentSong.value?.id == id) {
+      await GlobalAudio.refreshNotificationArtwork();
+    }
   }
 
   Future<void> _toggleFav(String id) async {
