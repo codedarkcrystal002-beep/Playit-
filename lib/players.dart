@@ -819,23 +819,23 @@ class GlobalAudio {
     isPrivateTrack.value = false;
   }
 
-  static void next() {
+  static Future<void> next() async {
     if (queue.isEmpty) return;
     if (player.hasNext) {
-      player.seekToNext();
+      await player.seekToNext();
     } else if (playMode == 2) {
-      playList(queue, Random().nextInt(queue.length));
+      await playList(queue, Random().nextInt(queue.length));
     } else {
-      playList(queue, (index + 1) % queue.length);
+      await playList(queue, (index + 1) % queue.length);
     }
   }
 
-  static void prev() {
+  static Future<void> prev() async {
     if (queue.isEmpty) return;
     if (player.hasPrevious) {
-      player.seekToPrevious();
+      await player.seekToPrevious();
     } else {
-      playList(queue, (index - 1 + queue.length) % queue.length);
+      await playList(queue, (index - 1 + queue.length) % queue.length);
     }
   }
 

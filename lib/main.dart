@@ -20,10 +20,13 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   await JustAudioBackground.init(
+    androidResumeOnClick: true,
     androidNotificationChannelId: 'com.playit.pro.channel.audio',
     androidNotificationChannelName: 'PLAYit Pro Audio',
     // Keep the media notification visible while audio is playing.
     androidNotificationOngoing: true,
+    androidNotificationClickStartsActivity: true,
+    androidShowNotificationBadge: true,
     androidStopForegroundOnPause: false,
     notificationColor: const Color(0xFFFF4D6D),
     androidNotificationChannelDescription: 'Music playback controls',
