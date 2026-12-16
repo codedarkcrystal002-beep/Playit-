@@ -19,7 +19,6 @@ import 'me_screens.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  await Permission.notification.request();
   await JustAudioBackground.init(
     androidNotificationChannelId: 'com.playit.pro.channel.audio',
     androidNotificationChannelName: 'PLAYit Pro Audio',
@@ -27,8 +26,15 @@ Future<void> main() async {
     androidNotificationOngoing: true,
     androidStopForegroundOnPause: false,
     notificationColor: const Color(0xFFFF4D6D),
+    androidNotificationChannelDescription: 'Music playback controls',
   );
-  
+  if (Platform.isAndroid) {
+    try {
+      await Permission.notification.request();
+    } catch (_) {
+      // Keep app startup working if notification permission cannot be requested.
+    }
+  }
   runApp(const PlayitApp());
 }
 
@@ -939,25 +945,28 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildMiniAudioBar() {
-    return ValueListenableBuilder<AssetEntity?>(
-      valueListenable: GlobalAudio.currentSong,
-      builder: (_, song, __) {
-        if (song == null) return const SizedBox.shrink();
+    return ValueListenableBuilder<String?>(
+      valueListenable: GlobalAudio.currentTitle,
+      builder: (_, title, __) {
+        if (title == null) return const SizedBox.shrink();
         return GestureDetector(
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => VinylAudioPlayer(
-                accent: widget.accent,
-                wall: widget.wallpaper,
-                opacity: widget.opacity,
-                blur: widget.blur,
-                favIds: _favIds,
-                songArts: _songArts,
-                onToggleFav: _toggleFav,
+          onTap: () {
+            if (GlobalAudio.isPrivateTrack.value) return;
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => VinylAudioPlayer(
+                  accent: widget.accent,
+                  wall: widget.wallpaper,
+                  opacity: widget.opacity,
+                  blur: widget.blur,
+                  favIds: _favIds,
+                  songArts: _songArts,
+                  onToggleFav: _toggleFav,
+                ),
               ),
-            ),
-          ),
+            );
+          },
           child: Container(
             height: 58,
             margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -973,7 +982,7 @@ class _HomeShellState extends State<HomeShell> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    song.title ?? 'Music',
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: widget.accent),
@@ -991,7 +1000,7 @@ class _HomeShellState extends State<HomeShell> {
                 ),
                 IconButton(
                   icon: const Icon(Icons.skip_next, color: Colors.white, size: 26),
-                  onPressed: GlobalAudio.next,
+                  onPressed: GlobalAudio.isPrivateTrack.value ? null : GlobalAudio.next,
                 ),
                 IconButton(
                   icon: const Icon(Icons.close, color: Colors.white70, size: 22),
