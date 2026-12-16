@@ -708,6 +708,7 @@ class PrivacyVaultScreen extends StatefulWidget {
 }
 
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
+  static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
 
   @override
@@ -735,27 +736,73 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
           leading: Icon(isVid ? Icons.video_library : Icons.music_note, color: widget.accent),
           title: Text(items[i].title ?? 'Media File', maxLines: 1, overflow: TextOverflow.ellipsis),
           onTap: () async {
-            final f = await items[i].file;
-            if (f != null) {
-              final dir = await getApplicationDocumentsDirectory();
-              final vaultDir = Directory('${dir.path}/.private_vault');
-              if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
-              final origName = f.path.split('/').last;
-              final origDir = f.parent.path;
-              final dest = '${vaultDir.path}/${DateTime.now().millisecondsSinceEpoch}_$origName';
+            final f = await items[i].originFile ?? await items[i].file;
+            if (f == null) return;
+            final dir = await getApplicationDocumentsDirectory();
+            final vaultDir = Directory('${dir.path}/.private_vault');
+            if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
+            final origName = f.path.split('/').last;
+            final origDir = f.parent.path;
+            final dest = '${vaultDir.path}/${DateTime.now().microsecondsSinceEpoch}_$origName';
+            final entry = '$dest|$origDir|$origName|${isVid ? '1' : '0'}';
+            var metadataSaved = false;
+            var mediaEntryRemoved = false;
+            try {
+              // Copy and verify before changing the original.
               await f.copy(dest);
-              try {
-                await PhotoManager.editor.deleteWithIds([items[i].id]);
-                if (await f.exists()) await f.delete();
-              } catch (_) {}
+              final vaultCopy = File(dest);
+              if (!await vaultCopy.exists() || await vaultCopy.length() != await f.length()) {
+                throw Exception('Private copy could not be verified');
+              }
+
+              // Save the restore information before deleting the public MediaStore entry.
               final p = await SharedPreferences.getInstance();
-              _entries.add('$dest|$origDir|$origName|${isVid ? '1' : '0'}');
-              await p.setStringList('vault_v2', _entries);
+              final updatedEntries = [..._entries, entry];
+              await p.setStringList('vault_v2', updatedEntries);
+              metadataSaved = true;
+
+              await PhotoManager.editor.deleteWithIds([items[i].id]);
+              final remainingAsset = await AssetEntity.fromId(items[i].id);
+              if (remainingAsset != null) {
+                throw Exception('Original file was not removed. Approve the Android delete confirmation and try again.');
+              }
+              mediaEntryRemoved = true;
+              if (await f.exists()) await f.delete();
+              if (await f.exists()) {
+                throw Exception('The private copy is safe, but Android did not remove the original file completely.');
+              }
+
+              _entries.add(entry);
               widget.onRefreshMain();
               if (mounted) {
                 setState(() {});
                 Navigator.pop(context);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Moved to Privacy Folder')),
+                );
               }
+            } catch (e) {
+              if (mediaEntryRemoved) {
+                // Keep the verified private copy and restore metadata if the original was already removed.
+                if (!_entries.contains(entry)) _entries.add(entry);
+                if (metadataSaved) {
+                  final p = await SharedPreferences.getInstance();
+                  await p.setStringList('vault_v2', _entries);
+                }
+                widget.onRefreshMain();
+                if (mounted) setState(() {});
+              } else {
+                if (metadataSaved) {
+                  final p = await SharedPreferences.getInstance();
+                  final updatedEntries = List<String>.from(_entries)..remove(entry);
+                  await p.setStringList('vault_v2', updatedEntries);
+                }
+                final partial = File(dest);
+                if (await partial.exists()) await partial.delete();
+              }
+              if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Could not fully move file: $e')),
+              );
             }
           },
         ),
@@ -767,21 +814,38 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
     final parts = _entries[idx].split('|');
     if (parts.length < 4) return;
     final vFile = File(parts[0]);
-    final dest = '${parts[1]}/${parts[2]}';
+    final originalDir = Directory(parts[1]);
+    final dest = File('${parts[1]}/${parts[2]}');
+    var copiedForRestore = false;
     try {
-      if (await vFile.exists()) {
-        await vFile.copy(dest);
-        await vFile.delete();
-        if (parts[3] == '1') {
-          await PhotoManager.editor.saveVideo(File(dest), title: parts[2]);
-        }
+      if (!await vFile.exists()) throw Exception('Private media file not found');
+      if (!await originalDir.exists()) await originalDir.create(recursive: true);
+      if (await dest.exists()) throw Exception('A file with this name already exists in the original folder');
+      await vFile.copy(dest.path);
+      copiedForRestore = true;
+      if (!await dest.exists() || await dest.length() != await vFile.length()) {
+        throw Exception('Restored file could not be verified');
       }
-    } catch (_) {}
+      // Re-index both audio and video in Android MediaStore before removing the vault copy.
+      await _mediaChannel.invokeMethod<bool>('scanMedia', {'path': dest.path});
+      await vFile.delete();
+    } catch (e) {
+      if (copiedForRestore && await dest.exists() && await vFile.exists()) await dest.delete();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not restore file: $e')),
+      );
+      return;
+    }
     final p = await SharedPreferences.getInstance();
     _entries.removeAt(idx);
     await p.setStringList('vault_v2', _entries);
     widget.onRefreshMain();
-    setState(() {});
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Restored to internal storage')),
+      );
+    }
   }
 
   @override
@@ -903,6 +967,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                           );
                         } else {
                           try {
+                            await GlobalAudio.player.stop();
                             await GlobalAudio.player.setAudioSource(
                               ja.AudioSource.uri(
                                 Uri.file(privateFile.path),
@@ -1204,4 +1269,3 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
     );
   }
 }
-
