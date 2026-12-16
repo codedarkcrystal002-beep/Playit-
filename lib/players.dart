@@ -151,8 +151,20 @@ class PlayitEqualizerController {
                         value: enabled,
                         activeColor: accent,
                         onChanged: (v) async {
+                          // Disabling Android AudioEffect objects while audio is
+                          // flowing can create a brief electrical-sounding buzz.
+                          // Pause first, switch the effects off, then resume only
+                          // if this track was playing before the toggle.
+                          final resumeAfterDisable = !v && GlobalAudio.player.playing;
+                          if (resumeAfterDisable) {
+                            await GlobalAudio.player.pause();
+                            await Future.delayed(const Duration(milliseconds: 80));
+                          }
                           setModal(() => enabled = v);
                           await saveAndApply(audioSessionId: audioSessionId);
+                          if (resumeAfterDisable) {
+                            await GlobalAudio.player.play();
+                          }
                         },
                       ),
                     ],
