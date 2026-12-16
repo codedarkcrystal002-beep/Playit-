@@ -11,6 +11,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:palette_generator/palette_generator.dart';
 import 'package:just_audio/just_audio.dart' as ja;
+import 'package:just_audio_background/just_audio_background.dart';
 import 'players.dart';
 
 
@@ -905,6 +906,12 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                             await GlobalAudio.player.setAudioSource(
                               ja.AudioSource.uri(
                                 Uri.file(privateFile.path),
+                                tag: MediaItem(
+                                  id: privateFile.path,
+                                  album: 'PLAYit Pro - Privacy Folder',
+                                  title: name,
+                                  artist: 'PLAYit Pro',
+                                ),
                               ),
                             );
                             await GlobalAudio.player.play();
@@ -1197,3 +1204,4 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
     );
   }
 }
+
