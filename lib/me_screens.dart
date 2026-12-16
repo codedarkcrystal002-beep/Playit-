@@ -710,11 +710,20 @@ class PrivacyVaultScreen extends StatefulWidget {
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
   static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
+  late final ja.AudioPlayer _privateAudioPlayer;
 
   @override
   void initState() {
     super.initState();
+    // Keep private audio playback separate from the main library player.
+    _privateAudioPlayer = ja.AudioPlayer();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _privateAudioPlayer.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -827,7 +836,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
         throw Exception('Restored file could not be verified');
       }
       // Re-index both audio and video in Android MediaStore before removing the vault copy.
-      await _mediaChannel.invokeMethod<bool>('scanMedia', {'path': dest.path});
+      await _mediaChannel.invokeMethod<String>('scanMedia', {'path': dest.path});
       await vFile.delete();
     } catch (e) {
       if (copiedForRestore && await dest.exists() && await vFile.exists()) await dest.delete();
@@ -967,8 +976,8 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                           );
                         } else {
                           try {
-                            await GlobalAudio.player.stop();
-                            await GlobalAudio.player.setAudioSource(
+                            await _privateAudioPlayer.stop();
+                            await _privateAudioPlayer.setAudioSource(
                               ja.AudioSource.uri(
                                 Uri.file(privateFile.path),
                                 tag: MediaItem(
@@ -979,7 +988,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                                 ),
                               ),
                             );
-                            await GlobalAudio.player.play();
+                            await _privateAudioPlayer.play();
                           } catch (e) {
                             if (mounted) ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text('Unable to play private audio: $e')),
