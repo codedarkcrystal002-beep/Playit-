@@ -11,7 +11,6 @@ import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:palette_generator/palette_generator.dart';
 import 'package:just_audio/just_audio.dart' as ja;
-import 'package:just_audio_background/just_audio_background.dart';
 import 'players.dart';
 
 
@@ -710,20 +709,11 @@ class PrivacyVaultScreen extends StatefulWidget {
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
   static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
-  late final ja.AudioPlayer _privateAudioPlayer;
 
   @override
   void initState() {
     super.initState();
-    // Keep private audio playback separate from the main library player.
-    _privateAudioPlayer = ja.AudioPlayer();
     _load();
-  }
-
-  @override
-  void dispose() {
-    _privateAudioPlayer.dispose();
-    super.dispose();
   }
 
   Future<void> _load() async {
@@ -836,7 +826,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
         throw Exception('Restored file could not be verified');
       }
       // Re-index both audio and video in Android MediaStore before removing the vault copy.
-      await _mediaChannel.invokeMethod<String>('scanMedia', {'path': dest.path});
+      await _mediaChannel.invokeMethod<bool>('scanMedia', {'path': dest.path});
       await vFile.delete();
     } catch (e) {
       if (copiedForRestore && await dest.exists() && await vFile.exists()) await dest.delete();
@@ -855,6 +845,55 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
         const SnackBar(content: Text('Restored to internal storage')),
       );
     }
+  }
+
+  Widget _buildPrivateAudioBar() {
+    return ValueListenableBuilder<String?>(
+      valueListenable: GlobalAudio.currentTitle,
+      builder: (_, title, __) {
+        if (title == null || !GlobalAudio.isPrivateTrack.value) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1E19),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: widget.accent.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.music_note, color: widget.accent),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: widget.accent, fontWeight: FontWeight.w600),
+                ),
+              ),
+              StreamBuilder<ja.PlayerState>(
+                stream: GlobalAudio.player.playerStateStream,
+                builder: (_, snap) {
+                  final playing = snap.data?.playing ?? false;
+                  return IconButton(
+                    icon: Icon(playing ? Icons.pause_circle : Icons.play_circle, color: widget.accent, size: 30),
+                    onPressed: () => playing ? GlobalAudio.player.pause() : GlobalAudio.player.play(),
+                  );
+                },
+              ),
+              IconButton(
+                tooltip: 'Stop & Close',
+                icon: const Icon(Icons.close, color: Colors.white70),
+                onPressed: GlobalAudio.stopAndClose,
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -903,6 +942,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
               ),
             ],
           ),
+          bottomNavigationBar: SafeArea(child: _buildPrivateAudioBar()),
           floatingActionButton: FloatingActionButton(
             backgroundColor: widget.accent,
             foregroundColor: Colors.black,
@@ -976,19 +1016,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                           );
                         } else {
                           try {
-                            await _privateAudioPlayer.stop();
-                            await _privateAudioPlayer.setAudioSource(
-                              ja.AudioSource.uri(
-                                Uri.file(privateFile.path),
-                                tag: MediaItem(
-                                  id: privateFile.path,
-                                  album: 'PLAYit Pro - Privacy Folder',
-                                  title: name,
-                                  artist: 'PLAYit Pro',
-                                ),
-                              ),
-                            );
-                            await _privateAudioPlayer.play();
+                            await GlobalAudio.playPrivateFile(privateFile, name);
                           } catch (e) {
                             if (mounted) ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text('Unable to play private audio: $e')),
