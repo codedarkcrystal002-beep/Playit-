@@ -50,11 +50,42 @@ jobs:
               '        <activity android:name="com.yalantis.ucrop.UCropActivity" android:screenOrientation="portrait" android:theme="@style/Theme.AppCompat.Light.NoActionBar"/>\n'
           )
 
-          if "android.permission.WAKE_LOCK" not in text:
-              text = text.replace("<application", permissions + "    <application", 1)
+          permission_list = [
+              "WAKE_LOCK",
+              "FOREGROUND_SERVICE",
+              "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "READ_EXTERNAL_STORAGE",
+              "WRITE_EXTERNAL_STORAGE",
+              "READ_MEDIA_VIDEO",
+              "READ_MEDIA_AUDIO",
+              "MANAGE_EXTERNAL_STORAGE",
+              "POST_NOTIFICATIONS",
+              "USE_BIOMETRIC",
+          ]
+
+          for permission in permission_list:
+              permission_name = f"android.permission.{permission}"
+              if permission_name not in text:
+                  line = f'    <uses-permission android:name="{permission_name}"/>\n'
+                  text = text.replace("<application", line + "    <application", 1)
+
           if "com.ryanheise.audioservice.AudioService" not in text:
               text = text.replace("</application>", services + "    </application>", 1)
+
           manifest.write_text(text)
+
+          required = [
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "com.ryanheise.audioservice.AudioService",
+              "com.ryanheise.audioservice.MediaButtonReceiver",
+          ]
+
+          for item in required:
+              if item not in text:
+                  raise SystemExit(f"ERROR: Missing Android media configuration: {item}")
+
+          print("SUCCESS: Android media service configuration verified.")
 
           candidates = list(Path("android/app/src/main/kotlin").rglob("MainActivity.kt"))
           if not candidates:
