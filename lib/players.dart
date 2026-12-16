@@ -600,6 +600,9 @@ class PlayitVideoEqualizerController {
 class GlobalAudio {
   static final ja.AudioPlayer player = ja.AudioPlayer();
   static final ValueNotifier<AssetEntity?> currentSong = ValueNotifier<AssetEntity?>(null);
+  // Also tracks private files, which are not represented by AssetEntity.
+  static final ValueNotifier<String?> currentTitle = ValueNotifier<String?>(null);
+  static final ValueNotifier<bool> isPrivateTrack = ValueNotifier<bool>(false);
   static List<AssetEntity> queue = [];
   static int index = 0;
   static int playMode = 0; // 0: loop all, 1: loop one, 2: shuffle
@@ -625,6 +628,8 @@ class GlobalAudio {
       if (idx != null && idx >= 0 && idx < queue.length) {
         index = idx;
         currentSong.value = queue[idx];
+        currentTitle.value = queue[idx].title ?? 'Unknown Track';
+        isPrivateTrack.value = false;
       }
     });
     player.processingStateStream.listen((state) {
@@ -662,6 +667,9 @@ class GlobalAudio {
     index = idx;
     final song = list[idx];
     currentSong.value = song;
+    currentTitle.value = null;
+    currentTitle.value = song.title ?? 'Unknown Track';
+    isPrivateTrack.value = false;
     final f = await song.originFile ?? await song.file;
     if (f == null) return;
 
@@ -756,12 +764,47 @@ class GlobalAudio {
     }
   }
 
+  static Future<void> playPrivateFile(File file, String title) async {
+    if (!await file.exists()) throw Exception('Private media file not found');
+    initListener();
+    // Private files live outside MediaStore, so the mini-player tracks their title separately.
+    queue = [];
+    index = 0;
+    currentSong.value = null;
+    currentTitle.value = null;
+    currentTitle.value = title;
+    isPrivateTrack.value = true;
+    try {
+      await player.setAudioSource(
+        ja.AudioSource.uri(
+          Uri.file(file.path),
+          tag: MediaItem(
+            id: file.path,
+            album: 'PLAYit Pro - Privacy Folder',
+            title: title,
+            artist: 'PLAYit Pro',
+          ),
+        ),
+      );
+      await player.setLoopMode(ja.LoopMode.off);
+      await player.setShuffleModeEnabled(false);
+      await player.play();
+    } catch (_) {
+      currentTitle.value = null;
+      isPrivateTrack.value = false;
+      rethrow;
+    }
+  }
+
   static Future<void> stopAndClose() async {
     sleepTimer?.cancel();
     sleepMode = 0;
     sleepRemainingSec.value = 0;
     await player.stop();
+    queue = [];
     currentSong.value = null;
+    currentTitle.value = null;
+    isPrivateTrack.value = false;
   }
 
   static void next() {
