@@ -840,6 +840,10 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   bool _isLandscape = false;
   bool _playing = true;
   bool _isSeeking = false;
+  bool _isSwipeSeeking = false;
+  double _swipeStartX = 0;
+  Duration _swipeBasePosition = Duration.zero;
+  Duration _swipePreviewPosition = Duration.zero;
   Duration _pos = Duration.zero;
   Duration _dur = Duration.zero;
   double _speed = 1.0;
@@ -1106,6 +1110,65 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     } catch (_) {
       _showToast('Failed to load subtitle');
     }
+  }
+
+  void _openVideoListSheet() {
+    if (widget.videos.isEmpty) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF181B15),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.62,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 12, 10),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text('Video List', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    ),
+                    Text('${widget.videos.length} videos', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(color: Colors.white12, height: 1),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: widget.videos.length,
+                  itemBuilder: (_, i) {
+                    final item = widget.videos[i];
+                    final name = item.title ?? 'Video ${i + 1}';
+                    final selected = i == _idx;
+                    return ListTile(
+                      dense: true,
+                      leading: Icon(Icons.play_circle_outline_rounded, color: selected ? widget.accent : Colors.white54),
+                      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: selected ? widget.accent : Colors.white, fontWeight: selected ? FontWeight.w600 : FontWeight.normal)),
+                      subtitle: Text(item.duration > 0 ? _fmt(Duration(seconds: item.duration)) : 'Video', style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                      trailing: selected ? Icon(Icons.equalizer_rounded, color: widget.accent) : null,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        if (i != _idx) _loadVideo(i);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _openSubtitleSheet() {
@@ -1674,8 +1737,43 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
-          if (_isLocked) return;
+          // In lock mode, taps only reveal/hide the separate unlock button.
+          // Normal playback controls remain disabled until the lock button is tapped.
           _setControlsVisible(!_showControls);
+        },
+        onHorizontalDragStart: (d) {
+          if (_isLocked || _dur <= Duration.zero) return;
+          _hideTimer?.cancel();
+          _isSwipeSeeking = true;
+          _isSeeking = true;
+          _swipeStartX = d.localPosition.dx;
+          _swipeBasePosition = _pos;
+          _swipePreviewPosition = _pos;
+          setState(() {});
+        },
+        onHorizontalDragUpdate: (d) {
+          if (!_isSwipeSeeking || _isLocked) return;
+          final deltaMs = ((d.localPosition.dx - _swipeStartX) * 250).round();
+          final target = _swipeBasePosition + Duration(milliseconds: deltaMs);
+          _swipePreviewPosition = target < Duration.zero
+              ? Duration.zero
+              : (target > _dur ? _dur : target);
+          setState(() {});
+        },
+        onHorizontalDragEnd: (_) {
+          if (!_isSwipeSeeking) return;
+          final target = _swipePreviewPosition;
+          _isSwipeSeeking = false;
+          _isSeeking = false;
+          _player.seek(target);
+          setState(() => _pos = target);
+          _setControlsVisible(true);
+        },
+        onHorizontalDragCancel: () {
+          if (!_isSwipeSeeking) return;
+          _isSwipeSeeking = false;
+          _isSeeking = false;
+          _setControlsVisible(true);
         },
         onDoubleTapDown: (d) {
           if (_isLocked) return;
@@ -1754,6 +1852,15 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   ),
                 ),
               ),
+            if (_isSwipeSeeking)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(14)),
+                child: Text(
+                  '${_fmt(_swipePreviewPosition)}  [${_swipePreviewPosition >= _swipeBasePosition ? '+' : '-'}${_fmt((_swipePreviewPosition - _swipeBasePosition).abs())}]',
+                  style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
             if (_gestureText != null)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -1776,16 +1883,27 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Text(_toastMsg!, style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold)),
                 ),
               ),
-            if (_isLocked)
+            if (_isLocked && _showControls)
               Positioned(
-                left: 16,
-                top: 40,
-                child: IconButton(
-                  icon: Icon(Icons.lock_rounded, color: widget.accent, size: 30),
-                  onPressed: () {
-                    setState(() => _isLocked = false);
-                    _setControlsVisible(true);
-                  },
+                left: 12,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Material(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(30),
+                    child: IconButton(
+                      tooltip: 'Unlock',
+                      icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
+                      onPressed: () {
+                        setState(() {
+                          _isLocked = false;
+                          _showControls = true;
+                        });
+                        _setControlsVisible(true);
+                      },
+                    ),
+                  ),
                 ),
               ),
             if (_showControls && !_isLocked) ...[
@@ -1816,6 +1934,12 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                         ),
                       ),
+                      if (widget.videos.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Video List',
+                          icon: const Icon(Icons.list_alt_rounded, color: Colors.white),
+                          onPressed: _openVideoListSheet,
+                        ),
                       IconButton(
                         icon: const Icon(Icons.subtitles_rounded, color: Colors.white),
                         onPressed: _openSubtitleSheet,
@@ -1835,7 +1959,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   children: [
                     IconButton(
                       icon: const Icon(Icons.lock_open_rounded, color: Colors.white),
+                      tooltip: 'Lock Mode',
                       onPressed: () {
+                        _hideTimer?.cancel();
                         setState(() {
                           _isLocked = true;
                           _showControls = false;
@@ -2337,3 +2463,4 @@ class _CircleVisualizerPainter extends CustomPainter {
   bool shouldRepaint(covariant _CircleVisualizerPainter old) =>
       old.phase != phase || old.isPlaying != isPlaying || old.color != color;
 }
+
