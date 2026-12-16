@@ -883,7 +883,11 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       // Actual maximum resolution and codecs still depend on the Android device and file codec.
       (_player.platform as NativePlayer).setProperty('hwdec', 'auto');
       (_player.platform as NativePlayer).setProperty('vd-lavc-dr', 'yes');
-      (_player.platform as NativePlayer).setProperty('demuxer-max-bytes', '67108864');
+      // Give FFmpeg's MP4 demuxer more data/time to inspect files with
+      // unusual or late-arriving MP4 metadata (some VidMate downloads).
+      (_player.platform as NativePlayer).setProperty('demuxer-lavf-probesize', '33554432');
+      (_player.platform as NativePlayer).setProperty('demuxer-lavf-analyzeduration', '20');
+      (_player.platform as NativePlayer).setProperty('demuxer-max-bytes', '134217728');
     }
     _videoCtrl = VideoController(_player);
     _attachPlayerStreams();
