@@ -75,7 +75,6 @@ jobs:
 
           kotlin_source = f'''package {package_name}
 
-          import android.media.MediaScannerConnection
           import android.media.audiofx.BassBoost
           import android.media.audiofx.Equalizer
           import android.media.audiofx.PresetReverb
@@ -97,19 +96,6 @@ jobs:
                       .setMethodCallHandler {{ call, result ->
                           try {{
                               when (call.method) {{
-                                  "scanMedia" -> {{
-                                      val path = call.argument<String>("path")
-                                      if (path.isNullOrBlank()) {{
-                                          result.error("MEDIA_SCAN_ERROR", "File path is missing", null)
-                                      }} else {{
-                                          MediaScannerConnection.scanFile(this, arrayOf(path), null) {{ _, uri ->
-                                              runOnUiThread {{
-                                                  if (uri != null) result.success(uri.toString())
-                                                  else result.error("MEDIA_SCAN_ERROR", "Android could not index the restored file", null)
-                                              }}
-                                          }}
-                                      }}
-                                  }}
                                   "init" -> {{
                                       val sessionId = call.argument<Int>("sessionId") ?: 0
                                       releaseEffects()
