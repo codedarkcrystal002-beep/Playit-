@@ -208,6 +208,14 @@ class _HomeShellState extends State<HomeShell> {
     vids = vids.where((e) => !_hiddenIds.contains(e.id)).toList();
     auds = auds.where((e) => !_hiddenIds.contains(e.id)).toList();
 
+    // TEMPORARY DIAGNOSTIC: exclude the known HEVC test asset from the app's
+    // video list while leaving the original file untouched in the phone gallery.
+    // This lets us test whether this specific MediaStore asset triggers the issue.
+    vids = vids.where((e) {
+      final title = (e.title ?? '').toLowerCase();
+      return !(title.contains('jojo') && title.contains('s04e14'));
+    }).toList();
+
     final nonEmptyVids = <AssetPathEntity>[];
     for (final f in vPaths) {
       if (!f.isAll && (await f.assetCountAsync) > 0) nonEmptyVids.add(f);
