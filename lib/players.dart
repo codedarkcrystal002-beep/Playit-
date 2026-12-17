@@ -889,7 +889,13 @@ class SwipeVideoPlayer extends StatefulWidget {
 class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   late Player _player;
   late VideoController _videoCtrl;
+  late Future<void> _playerConfigFuture;
   late int _idx;
+  String? _currentMediaPath;
+  bool _recoveringPlayback = false;
+  bool _softwareFallbackUsed = false;
+  bool _isLoadingVideo = false;
+  int _loadRequestId = 0;
   bool _showControls = true;
   bool _isLocked = false;
   bool _isLandscape = false;
@@ -933,22 +939,54 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _idx = widget.initialIndex;
     _localFavIds = Set<String>.from(widget.favIds);
     _player = Player();
-    if (_player.platform is NativePlayer) {
-      // Allow mpv to select the device's supported hardware decoder (including 4K paths).
-      // Actual maximum resolution and codecs still depend on the Android device and file codec.
-      (_player.platform as NativePlayer).setProperty('hwdec', 'auto');
-      (_player.platform as NativePlayer).setProperty('vd-lavc-dr', 'yes');
-      // Give FFmpeg's MP4 demuxer more data/time to inspect files with
-      // unusual or late-arriving MP4 metadata (some VidMate downloads).
-      (_player.platform as NativePlayer).setProperty('demuxer-lavf-probesize', '33554432');
-      (_player.platform as NativePlayer).setProperty('demuxer-lavf-analyzeduration', '20');
-      (_player.platform as NativePlayer).setProperty('demuxer-max-bytes', '134217728');
-    }
+    _playerConfigFuture = _configureVideoPlayer();
     _videoCtrl = VideoController(_player);
     _attachPlayerStreams();
     _initDeviceHardware();
     _loadVideo(_idx);
     _setControlsVisible(true);
+  }
+
+  Future<void> _configureVideoPlayer() async {
+    if (_player.platform is! NativePlayer) return;
+    final platform = _player.platform as NativePlayer;
+    try {
+      // auto-safe avoids some device-specific hardware-decoder paths that can
+      // leave playback unstable on certain HEVC files.
+      await platform.setProperty('hwdec', 'auto-safe');
+      // Do not force direct-rendering mode; let mpv choose a compatible path.
+      await platform.setProperty('demuxer-lavf-probesize', '33554432');
+      await platform.setProperty('demuxer-lavf-analyzeduration', '20');
+      await platform.setProperty('demuxer-max-bytes', '134217728');
+    } catch (e) {
+      debugPrint('PLAYit Pro video configuration warning: $e');
+    }
+  }
+
+  Future<void> _recoverVideoPlayback(String error) async {
+    if (!mounted || _recoveringPlayback || _softwareFallbackUsed || _currentMediaPath == null) {
+      if (mounted) _showToast('Playback error: $error');
+      return;
+    }
+
+    _recoveringPlayback = true;
+    _softwareFallbackUsed = true;
+    final path = _currentMediaPath!;
+    try {
+      // Unload the failed decoder/session before retrying with software decode.
+      await _player.stop();
+      if (_player.platform is NativePlayer) {
+        await (_player.platform as NativePlayer).setProperty('hwdec', 'no');
+      }
+      await _player.open(Media(path), play: true);
+      await PlayitVideoEqualizerController.load();
+      await PlayitVideoEqualizerController.apply(_player);
+      if (mounted) _showToast('Compatibility mode enabled for this video');
+    } catch (e) {
+      if (mounted) _showToast('Video could not play: $e');
+    } finally {
+      _recoveringPlayback = false;
+    }
   }
 
   void _setControlsVisible(bool visible) {
@@ -999,7 +1037,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }));
     _subsList.add(_player.stream.error.listen((err) {
       if (mounted && err.isNotEmpty) {
-        _showToast('Playback error: $err');
+        _recoverVideoPlayback(err);
       }
     }));
     _subsList.add(_player.stream.width.listen((w) {
@@ -1051,28 +1089,58 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   }
 
   Future<void> _loadVideo(int i) async {
-    File? f = widget.file;
-    if (widget.videos.isNotEmpty) {
-      f = await widget.videos[i].originFile ?? await widget.videos[i].file;
+    if (_isLoadingVideo || !mounted) return;
+    if (widget.videos.isNotEmpty && (i < 0 || i >= widget.videos.length)) return;
+
+    final requestId = ++_loadRequestId;
+    _isLoadingVideo = true;
+    try {
+      File? f = widget.file;
+      if (widget.videos.isNotEmpty) {
+        f = await widget.videos[i].originFile ?? await widget.videos[i].file;
+      }
+      if (!mounted || requestId != _loadRequestId) return;
+      if (f == null) {
+        _showToast('Video file not found');
+        return;
+      }
+
+      await _playerConfigFuture;
+      if (!mounted || requestId != _loadRequestId) return;
+      if (GlobalAudio.player.playing) {
+        await GlobalAudio.player.pause();
+      }
+
+      _currentMediaPath = f.path;
+      _softwareFallbackUsed = false;
+      if (_player.platform is NativePlayer) {
+        await (_player.platform as NativePlayer).setProperty('hwdec', 'auto-safe');
+      }
+      setState(() {
+        _idx = i;
+        _title = widget.videos.isNotEmpty
+            ? (widget.videos[i].title ?? widget.title ?? f!.path.split('/').last)
+            : (widget.title ?? f!.path.split('/').last);
+        _pos = Duration.zero;
+        _dur = Duration.zero;
+        _subs.clear();
+        _subtitleText = '';
+        _audioSyncOffsetSec = 0.0;
+      });
+
+      await _player.open(Media(f.path), play: true);
+      if (!mounted || requestId != _loadRequestId) return;
+      await PlayitVideoEqualizerController.load();
+      await PlayitVideoEqualizerController.apply(_player);
+    } catch (e) {
+      if (mounted && _currentMediaPath != null && !_softwareFallbackUsed) {
+        await _recoverVideoPlayback(e.toString());
+      } else if (mounted) {
+        _showToast('Unable to open video: $e');
+      }
+    } finally {
+      _isLoadingVideo = false;
     }
-    if (f == null) return;
-    if (GlobalAudio.player.playing) {
-      await GlobalAudio.player.pause();
-    }
-    setState(() {
-      _idx = i;
-      _title = widget.videos.isNotEmpty
-          ? (widget.videos[i].title ?? widget.title ?? f!.path.split('/').last)
-          : (widget.title ?? f!.path.split('/').last);
-      _pos = Duration.zero;
-      _dur = Duration.zero;
-      _subs.clear();
-      _subtitleText = '';
-      _audioSyncOffsetSec = 0.0;
-    });
-    await _player.open(Media(f.path), play: true);
-    await PlayitVideoEqualizerController.load();
-    await PlayitVideoEqualizerController.apply(_player);
   }
 
   void _showToast(String msg) {
@@ -1774,6 +1842,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
 
   @override
   void dispose() {
+    _loadRequestId++;
     _hideTimer?.cancel();
     _toastTimer?.cancel();
     _vidSleepTimer?.cancel();
@@ -1782,7 +1851,15 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    _player.dispose();
+    // Stop first so Android releases the video/audio output before disposal.
+    unawaited(() async {
+      try {
+        await _player.stop();
+      } catch (_) {}
+      try {
+        await _player.dispose();
+      } catch (_) {}
+    }());
     super.dispose();
   }
 
@@ -2522,4 +2599,5 @@ class _CircleVisualizerPainter extends CustomPainter {
   bool shouldRepaint(covariant _CircleVisualizerPainter old) =>
       old.phase != phase || old.isPlaying != isPlaying || old.color != color;
 }
+
 
