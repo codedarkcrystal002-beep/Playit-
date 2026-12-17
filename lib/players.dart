@@ -894,6 +894,8 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   String? _currentMediaPath;
   bool _recoveringPlayback = false;
   bool _softwareFallbackUsed = false;
+  bool _errorDuringRecovery = false;
+  bool _resumeMusicAfterVideo = false;
   bool _isLoadingVideo = false;
   int _loadRequestId = 0;
   bool _showControls = true;
@@ -964,16 +966,33 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   }
 
   Future<void> _recoverVideoPlayback(String error) async {
-    if (!mounted || _recoveringPlayback || _softwareFallbackUsed || _currentMediaPath == null) {
-      if (mounted) _showToast('Playback error: $error');
+    if (!mounted || _recoveringPlayback || _currentMediaPath == null) return;
+
+    // A second decoder error means the compatibility retry also failed.
+    // Explicitly stop the failed native session instead of leaving it active.
+    if (_softwareFallbackUsed) {
+      _recoveringPlayback = true;
+      try {
+        await _player.stop();
+        if (mounted) {
+          setState(() => _playing = false);
+          _showToast('This video could not be decoded. Other media playback is kept available.');
+        }
+      } catch (e) {
+        debugPrint('PLAYit Pro failed to stop video after decoder error: $e');
+      } finally {
+        _recoveringPlayback = false;
+      }
       return;
     }
 
     _recoveringPlayback = true;
     _softwareFallbackUsed = true;
+    _errorDuringRecovery = false;
     final path = _currentMediaPath!;
     try {
-      // Unload the failed decoder/session before retrying with software decode.
+      // Try software decoding once. If it also fails, the next error event
+      // stops the failed session above so it cannot remain active.
       await _player.stop();
       if (_player.platform is NativePlayer) {
         await (_player.platform as NativePlayer).setProperty('hwdec', 'no');
@@ -981,9 +1000,25 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       await _player.open(Media(path), play: true);
       await PlayitVideoEqualizerController.load();
       await PlayitVideoEqualizerController.apply(_player);
-      if (mounted) _showToast('Compatibility mode enabled for this video');
+      // Let mpv deliver any immediate decoder error before declaring recovery successful.
+      await Future.delayed(const Duration(milliseconds: 350));
+      if (_errorDuringRecovery) {
+        await _player.stop();
+        if (mounted) {
+          setState(() => _playing = false);
+          _showToast('This video could not be decoded. Other media playback is kept available.');
+        }
+      } else if (mounted) {
+        _showToast('Compatibility mode enabled for this video');
+      }
     } catch (e) {
-      if (mounted) _showToast('Video could not play: $e');
+      try {
+        await _player.stop();
+      } catch (_) {}
+      if (mounted) {
+        setState(() => _playing = false);
+        _showToast('Video could not play: $e');
+      }
     } finally {
       _recoveringPlayback = false;
     }
@@ -1036,9 +1071,12 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       if (mounted) setState(() {});
     }));
     _subsList.add(_player.stream.error.listen((err) {
-      if (mounted && err.isNotEmpty) {
-        _recoverVideoPlayback(err);
+      if (!mounted || err.isEmpty) return;
+      if (_recoveringPlayback) {
+        _errorDuringRecovery = true;
+        return;
       }
+      _recoverVideoPlayback(err);
     }));
     _subsList.add(_player.stream.width.listen((w) {
       final h = _player.state.height ?? 0;
@@ -1108,9 +1146,12 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       await _playerConfigFuture;
       if (!mounted || requestId != _loadRequestId) return;
       if (GlobalAudio.player.playing) {
+        _resumeMusicAfterVideo = true;
         await GlobalAudio.player.pause();
       }
 
+      // Release any previous decoder before loading the next item.
+      await _player.stop();
       _currentMediaPath = f.path;
       _softwareFallbackUsed = false;
       if (_player.platform is NativePlayer) {
@@ -1859,6 +1900,16 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       try {
         await _player.dispose();
       } catch (_) {}
+
+      // Opening a video pauses music to avoid overlapping audio. Restore the
+      // previous music session only after the video player has released audio.
+      if (_resumeMusicAfterVideo) {
+        try {
+          await GlobalAudio.player.play();
+        } catch (e) {
+          debugPrint('PLAYit Pro could not resume music after video: $e');
+        }
+      }
     }());
     super.dispose();
   }
@@ -2599,5 +2650,6 @@ class _CircleVisualizerPainter extends CustomPainter {
   bool shouldRepaint(covariant _CircleVisualizerPainter old) =>
       old.phase != phase || old.isPlaying != isPlaying || old.color != color;
 }
+
 
 
