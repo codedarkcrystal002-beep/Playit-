@@ -1086,18 +1086,27 @@ class AssetThumbWidget extends StatelessWidget {
   final int width;
   final int height;
   const AssetThumbWidget({super.key, required this.asset, required this.width, required this.height});
-
-  // TEMPORARY DIAGNOSTIC:
-  // Do not ask Android's media provider to decode video thumbnails.
-  // This isolates whether thumbnail extraction of the HEVC asset is
-  // exhausting or destabilizing the native media pipeline.
+  static final Map<String, Future<Uint8List?>> _thumbnailCache = {};
   @override
   Widget build(BuildContext context) {
+    if (_thumbnailCache.length >= 120) _thumbnailCache.remove(_thumbnailCache.keys.first);
+    final cacheKey = '${asset.id}_${width}x$height';
+    final future = _thumbnailCache.putIfAbsent(
+      cacheKey,
+      () => asset.thumbnailDataWithSize(ThumbnailSize(width, height)),
+    );
     return RepaintBoundary(
-      child: Container(
-        color: Colors.white10,
-        alignment: Alignment.center,
-        child: const Icon(Icons.video_file, color: Colors.white30),
+      child: FutureBuilder<Uint8List?>(
+        future: future,
+        builder: (_, snap) {
+          if (snap.data != null) {
+            return Image.memory(
+              snap.data!, fit: BoxFit.cover, gaplessPlayback: true,
+              cacheWidth: width, cacheHeight: height, filterQuality: FilterQuality.low,
+            );
+          }
+          return Container(color: Colors.white10, child: const Icon(Icons.video_file, color: Colors.white30));
+        },
       ),
     );
   }
