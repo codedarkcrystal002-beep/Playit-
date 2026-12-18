@@ -889,15 +889,7 @@ class SwipeVideoPlayer extends StatefulWidget {
 class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   late Player _player;
   late VideoController _videoCtrl;
-  late Future<void> _playerConfigFuture;
   late int _idx;
-  String? _currentMediaPath;
-  bool _recoveringPlayback = false;
-  bool _softwareFallbackUsed = false;
-  bool _errorDuringRecovery = false;
-  bool _resumeMusicAfterVideo = false;
-  bool _isLoadingVideo = false;
-  int _loadRequestId = 0;
   bool _showControls = true;
   bool _isLocked = false;
   bool _isLandscape = false;
@@ -941,87 +933,22 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _idx = widget.initialIndex;
     _localFavIds = Set<String>.from(widget.favIds);
     _player = Player();
-    _playerConfigFuture = _configureVideoPlayer();
+    if (_player.platform is NativePlayer) {
+      // Allow mpv to select the device's supported hardware decoder (including 4K paths).
+      // Actual maximum resolution and codecs still depend on the Android device and file codec.
+      (_player.platform as NativePlayer).setProperty('hwdec', 'auto');
+      (_player.platform as NativePlayer).setProperty('vd-lavc-dr', 'yes');
+      // Give FFmpeg's MP4 demuxer more data/time to inspect files with
+      // unusual or late-arriving MP4 metadata (some VidMate downloads).
+      (_player.platform as NativePlayer).setProperty('demuxer-lavf-probesize', '33554432');
+      (_player.platform as NativePlayer).setProperty('demuxer-lavf-analyzeduration', '20');
+      (_player.platform as NativePlayer).setProperty('demuxer-max-bytes', '134217728');
+    }
     _videoCtrl = VideoController(_player);
     _attachPlayerStreams();
     _initDeviceHardware();
     _loadVideo(_idx);
     _setControlsVisible(true);
-  }
-
-  Future<void> _configureVideoPlayer() async {
-    if (_player.platform is! NativePlayer) return;
-    final platform = _player.platform as NativePlayer;
-    try {
-      // auto-safe avoids some device-specific hardware-decoder paths that can
-      // leave playback unstable on certain HEVC files.
-      await platform.setProperty('hwdec', 'auto-safe');
-      // Do not force direct-rendering mode; let mpv choose a compatible path.
-      await platform.setProperty('demuxer-lavf-probesize', '33554432');
-      await platform.setProperty('demuxer-lavf-analyzeduration', '20');
-      await platform.setProperty('demuxer-max-bytes', '134217728');
-    } catch (e) {
-      debugPrint('PLAYit Pro video configuration warning: $e');
-    }
-  }
-
-  Future<void> _recoverVideoPlayback(String error) async {
-    if (!mounted || _recoveringPlayback || _currentMediaPath == null) return;
-
-    // A second decoder error means the compatibility retry also failed.
-    // Explicitly stop the failed native session instead of leaving it active.
-    if (_softwareFallbackUsed) {
-      _recoveringPlayback = true;
-      try {
-        await _player.stop();
-        if (mounted) {
-          setState(() => _playing = false);
-          _showToast('This video could not be decoded. Other media playback is kept available.');
-        }
-      } catch (e) {
-        debugPrint('PLAYit Pro failed to stop video after decoder error: $e');
-      } finally {
-        _recoveringPlayback = false;
-      }
-      return;
-    }
-
-    _recoveringPlayback = true;
-    _softwareFallbackUsed = true;
-    _errorDuringRecovery = false;
-    final path = _currentMediaPath!;
-    try {
-      // Try software decoding once. If it also fails, the next error event
-      // stops the failed session above so it cannot remain active.
-      await _player.stop();
-      if (_player.platform is NativePlayer) {
-        await (_player.platform as NativePlayer).setProperty('hwdec', 'no');
-      }
-      await _player.open(Media(path), play: true);
-      await PlayitVideoEqualizerController.load();
-      await PlayitVideoEqualizerController.apply(_player);
-      // Let mpv deliver any immediate decoder error before declaring recovery successful.
-      await Future.delayed(const Duration(milliseconds: 350));
-      if (_errorDuringRecovery) {
-        await _player.stop();
-        if (mounted) {
-          setState(() => _playing = false);
-          _showToast('This video could not be decoded. Other media playback is kept available.');
-        }
-      } else if (mounted) {
-        _showToast('Compatibility mode enabled for this video');
-      }
-    } catch (e) {
-      try {
-        await _player.stop();
-      } catch (_) {}
-      if (mounted) {
-        setState(() => _playing = false);
-        _showToast('Video could not play: $e');
-      }
-    } finally {
-      _recoveringPlayback = false;
-    }
   }
 
   void _setControlsVisible(bool visible) {
@@ -1071,12 +998,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       if (mounted) setState(() {});
     }));
     _subsList.add(_player.stream.error.listen((err) {
-      if (!mounted || err.isEmpty) return;
-      if (_recoveringPlayback) {
-        _errorDuringRecovery = true;
-        return;
+      if (mounted && err.isNotEmpty) {
+        _showToast('Playback error: $err');
       }
-      _recoverVideoPlayback(err);
     }));
     _subsList.add(_player.stream.width.listen((w) {
       final h = _player.state.height ?? 0;
@@ -1127,61 +1051,32 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   }
 
   Future<void> _loadVideo(int i) async {
-    if (_isLoadingVideo || !mounted) return;
-    if (widget.videos.isNotEmpty && (i < 0 || i >= widget.videos.length)) return;
-
-    final requestId = ++_loadRequestId;
-    _isLoadingVideo = true;
-    try {
-      File? f = widget.file;
-      if (widget.videos.isNotEmpty) {
-        f = await widget.videos[i].originFile ?? await widget.videos[i].file;
-      }
-      if (!mounted || requestId != _loadRequestId) return;
-      if (f == null) {
-        _showToast('Video file not found');
-        return;
-      }
-
-      await _playerConfigFuture;
-      if (!mounted || requestId != _loadRequestId) return;
-      if (GlobalAudio.player.playing) {
-        _resumeMusicAfterVideo = true;
-        await GlobalAudio.player.pause();
-      }
-
-      // Release any previous decoder before loading the next item.
-      await _player.stop();
-      _currentMediaPath = f.path;
-      _softwareFallbackUsed = false;
-      if (_player.platform is NativePlayer) {
-        await (_player.platform as NativePlayer).setProperty('hwdec', 'auto-safe');
-      }
-      setState(() {
-        _idx = i;
-        _title = widget.videos.isNotEmpty
-            ? (widget.videos[i].title ?? widget.title ?? f!.path.split('/').last)
-            : (widget.title ?? f!.path.split('/').last);
-        _pos = Duration.zero;
-        _dur = Duration.zero;
-        _subs.clear();
-        _subtitleText = '';
-        _audioSyncOffsetSec = 0.0;
-      });
-
-      await _player.open(Media(f.path), play: true);
-      if (!mounted || requestId != _loadRequestId) return;
-      await PlayitVideoEqualizerController.load();
-      await PlayitVideoEqualizerController.apply(_player);
-    } catch (e) {
-      if (mounted && _currentMediaPath != null && !_softwareFallbackUsed) {
-        await _recoverVideoPlayback(e.toString());
-      } else if (mounted) {
-        _showToast('Unable to open video: $e');
-      }
-    } finally {
-      _isLoadingVideo = false;
+    File? f = widget.file;
+    if (widget.videos.isNotEmpty) {
+      f = await widget.videos[i].originFile ?? await widget.videos[i].file;
     }
+    if (f == null) return;
+    if (GlobalAudio.player.playing) {
+      await GlobalAudio.player.pause();
+    }
+    setState(() {
+      _idx = i;
+      _title = widget.videos.isNotEmpty
+          ? (widget.videos[i].title ?? widget.title ?? f!.path.split('/').last)
+          : (widget.title ?? f!.path.split('/').last);
+      _pos = Duration.zero;
+      _dur = Duration.zero;
+      _subs.clear();
+      _subtitleText = '';
+      _audioSyncOffsetSec = 0.0;
+    });
+    await _player.open(Media(f.path), play: true);
+    // Ensure embedded subtitle rendering is enabled for the newly opened video.
+    if (_player.platform is NativePlayer) {
+      (_player.platform as NativePlayer).setProperty('sub-visibility', 'yes');
+    }
+    await PlayitVideoEqualizerController.load();
+    await PlayitVideoEqualizerController.apply(_player);
   }
 
   void _showToast(String msg) {
@@ -1340,68 +1235,115 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   }
 
   void _openSubtitleSheet() {
+    final subtitleTracks = _player.state.tracks.subtitle
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1A1E15),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.42,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.chevron_left_rounded, color: Colors.white),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                  const Text('Subtitle', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-                ],
-              ),
-              const SizedBox(height: 6),
-              ListTile(
-                title: const Text('None', style: TextStyle(color: Colors.white)),
-                trailing: (_subs.isEmpty && _player.state.track.subtitle.id == 'no')
-                    ? Icon(Icons.check, color: widget.accent)
-                    : null,
-                onTap: () {
-                  setState(() {
-                    _subs.clear();
-                    _subtitleText = '';
-                    _externalSubtitleName = null;
-                  });
-                  _player.setSubtitleTrack(SubtitleTrack.no());
-                  Navigator.pop(ctx);
-                  _showToast('Subtitles OFF');
-                },
-              ),
-              ..._player.state.tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').map((track) => ListTile(
-                dense: true,
-                title: Text(track.title ?? track.language ?? 'Embedded subtitle ${track.id}', style: const TextStyle(color: Colors.white)),
-                trailing: _player.state.track.subtitle.id == track.id ? Icon(Icons.check_circle, color: widget.accent) : null,
-                onTap: () {
-                  setState(() { _subs.clear(); _subtitleText = ''; _externalSubtitleName = null; });
-                  _player.setSubtitleTrack(track);
-                  Navigator.pop(ctx);
-                },
-              )),
-              if (_externalSubtitleName != null)
-                ListTile(
-                  dense: true,
-                  title: Text(_externalSubtitleName!, style: const TextStyle(color: Colors.white)),
-                  subtitle: const Text('External subtitle', style: TextStyle(color: Colors.white54)),
-                  trailing: Icon(Icons.check_circle, color: widget.accent),
-                  onTap: () { _player.setSubtitleTrack(SubtitleTrack.no()); Navigator.pop(ctx); },
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, color: Colors.white),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                    const Expanded(
+                      child: Text(
+                        'Subtitle',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ListTile(
-                title: const Text('Select files', style: TextStyle(color: Colors.white)),
-                trailing: Icon(Icons.folder_open_rounded, color: widget.accent),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await _pickAndLoadSubtitleFile();
-                },
+              ),
+              const Divider(height: 1, color: Colors.white12),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    ListTile(
+                      dense: true,
+                      title: const Text('None', style: TextStyle(color: Colors.white)),
+                      trailing: (_subs.isEmpty && _player.state.track.subtitle.id == 'no')
+                          ? Icon(Icons.check, color: widget.accent)
+                          : null,
+                      onTap: () {
+                        setState(() {
+                          _subs.clear();
+                          _subtitleText = '';
+                          _externalSubtitleName = null;
+                        });
+                        _player.setSubtitleTrack(SubtitleTrack.no());
+                        if (_player.platform is NativePlayer) {
+                          (_player.platform as NativePlayer).setProperty('sub-visibility', 'no');
+                        }
+                        Navigator.pop(ctx);
+                        _showToast('Subtitles OFF');
+                      },
+                    ),
+                    ...subtitleTracks.map((track) => ListTile(
+                      dense: true,
+                      title: Text(
+                        track.title ?? track.language ?? 'Embedded subtitle ${track.id}',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      trailing: _player.state.track.subtitle.id == track.id
+                          ? Icon(Icons.check_circle, color: widget.accent)
+                          : null,
+                      onTap: () {
+                        setState(() {
+                          _subs.clear();
+                          _subtitleText = '';
+                          _externalSubtitleName = null;
+                        });
+                        _player.setSubtitleTrack(track);
+                        if (_player.platform is NativePlayer) {
+                          (_player.platform as NativePlayer).setProperty('sub-visibility', 'yes');
+                        }
+                        Navigator.pop(ctx);
+                      },
+                    )),
+                    if (_externalSubtitleName != null)
+                      ListTile(
+                        dense: true,
+                        title: Text(_externalSubtitleName!, style: const TextStyle(color: Colors.white)),
+                        subtitle: const Text('External subtitle', style: TextStyle(color: Colors.white54)),
+                        trailing: Icon(Icons.check_circle, color: widget.accent),
+                        onTap: () {
+                          _player.setSubtitleTrack(SubtitleTrack.no());
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                    ListTile(
+                      dense: true,
+                      title: const Text('Select files', style: TextStyle(color: Colors.white)),
+                      trailing: Icon(Icons.folder_open_rounded, color: widget.accent),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        await _pickAndLoadSubtitleFile();
+                      },
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -1883,7 +1825,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
 
   @override
   void dispose() {
-    _loadRequestId++;
     _hideTimer?.cancel();
     _toastTimer?.cancel();
     _vidSleepTimer?.cancel();
@@ -1892,25 +1833,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    // Stop first so Android releases the video/audio output before disposal.
-    unawaited(() async {
-      try {
-        await _player.stop();
-      } catch (_) {}
-      try {
-        await _player.dispose();
-      } catch (_) {}
-
-      // Opening a video pauses music to avoid overlapping audio. Restore the
-      // previous music session only after the video player has released audio.
-      if (_resumeMusicAfterVideo) {
-        try {
-          await GlobalAudio.player.play();
-        } catch (e) {
-          debugPrint('PLAYit Pro could not resume music after video: $e');
-        }
-      }
-    }());
+    _player.dispose();
     super.dispose();
   }
 
@@ -2650,6 +2573,4 @@ class _CircleVisualizerPainter extends CustomPainter {
   bool shouldRepaint(covariant _CircleVisualizerPainter old) =>
       old.phase != phase || old.isPlaying != isPlaying || old.color != color;
 }
-
-
 
