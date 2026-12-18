@@ -47,7 +47,7 @@ jobs:
               '        <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">\n'
               '            <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>\n'
               '        </receiver>\n'
-              '        <activity android:name="com.yalantis.ucrop.UCropActivity" android:screenOrientation="portrait" android:theme="@style/Theme.AppCompat.Light.NoActionBar"/>\n'
+              '        <activity android:name="com.yalantis.ucrop.UCropActivity" android:screenOrientation="portrait" android:theme="@style/Theme.PlayitCropper"/>\n'
           )
 
           permission_list = [
@@ -73,6 +73,22 @@ jobs:
               text = text.replace("</application>", services + "    </application>", 1)
 
           manifest.write_text(text)
+
+          # Keep the cropper activity fullscreen so Android status icons are hidden.
+          values_dir = Path("android/app/src/main/res/values")
+          values_dir.mkdir(parents=True, exist_ok=True)
+          styles = values_dir / "styles.xml"
+          styles_text = styles.read_text() if styles.exists() else "<resources>\n</resources>\n"
+          cropper_style = '''
+              <style name="Theme.PlayitCropper" parent="Theme.AppCompat.Light.NoActionBar">
+                  <item name="android:windowFullscreen">true</item>
+                  <item name="android:statusBarColor">#000000</item>
+                  <item name="android:windowLightStatusBar">false</item>
+              </style>
+          '''
+          if "Theme.PlayitCropper" not in styles_text:
+              styles_text = styles_text.replace("</resources>", cropper_style + "\n</resources>")
+          styles.write_text(styles_text)
 
           required = [
               "android.permission.FOREGROUND_SERVICE",
