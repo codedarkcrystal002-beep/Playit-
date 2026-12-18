@@ -826,7 +826,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
         throw Exception('Restored file could not be verified');
       }
       // Re-index both audio and video in Android MediaStore before removing the vault copy.
-      await _mediaChannel.invokeMethod<String>('scanMedia', {'path': dest.path});
+      await _mediaChannel.invokeMethod<bool>('scanMedia', {'path': dest.path});
       await vFile.delete();
     } catch (e) {
       if (copiedForRestore && await dest.exists() && await vFile.exists()) await dest.delete();
@@ -1107,7 +1107,7 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
       sourcePath: p.path,
       uiSettings: [
         AndroidUiSettings(
-          toolbarTitle: 'Adjust & Crop',
+          toolbarTitle: 'Crop',
           toolbarColor: Colors.black,
           statusBarColor: Colors.black,
           cropFrameColor: Colors.black,
