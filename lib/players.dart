@@ -915,6 +915,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   String? _gestureText;
   IconData? _gestureIcon;
   String? _toastMsg;
+  String _diagnosticFileInfo = 'No video file information captured.';
+  bool _diagnosticDialogShowing = false;
+  bool _diagnosticShownForCurrentLoad = false;
   Timer? _hideTimer;
   Timer? _toastTimer;
   Timer? _vidSleepTimer;
@@ -1000,6 +1003,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.error.listen((err) {
       if (mounted && err.isNotEmpty) {
         _showToast('Playback error: $err');
+        _showPlaybackDiagnostic(err);
       }
     }));
     _subsList.add(_player.stream.width.listen((w) {
@@ -1056,6 +1060,21 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       f = await widget.videos[i].originFile ?? await widget.videos[i].file;
     }
     if (f == null) return;
+    _diagnosticShownForCurrentLoad = false;
+
+    // Diagnostic-only snapshot: this does not alter the video or thumbnail pipeline.
+    try {
+      final exists = await f.exists();
+      final size = exists ? await f.length() : -1;
+      final modified = exists ? await f.lastModified() : null;
+      _diagnosticFileInfo = 'File path: ${f.path}\n'
+          'Exists: $exists\n'
+          'File size: ${size >= 0 ? size : 'unavailable'} bytes\n'
+          'Last modified: ${modified ?? 'unavailable'}';
+    } catch (e) {
+      _diagnosticFileInfo = 'File path: ${f.path}\nFile metadata error: $e';
+    }
+
     if (GlobalAudio.player.playing) {
       await GlobalAudio.player.pause();
     }
@@ -1070,13 +1089,64 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       _subtitleText = '';
       _audioSyncOffsetSec = 0.0;
     });
-    await _player.open(Media(f.path), play: true);
+    try {
+      await _player.open(Media(f.path), play: true);
+    } catch (e) {
+      if (mounted) _showPlaybackDiagnostic(e.toString());
+      return;
+    }
     // Ensure embedded subtitle rendering is enabled for the newly opened video.
     if (_player.platform is NativePlayer) {
       (_player.platform as NativePlayer).setProperty('sub-visibility', 'yes');
     }
     await PlayitVideoEqualizerController.load();
     await PlayitVideoEqualizerController.apply(_player);
+  }
+
+
+  void _showPlaybackDiagnostic(String error) {
+    if (!mounted || _diagnosticDialogShowing || _diagnosticShownForCurrentLoad) return;
+    _diagnosticDialogShowing = true;
+    _diagnosticShownForCurrentLoad = true;
+    final state = _player.state;
+    final report = 'PLAYit Pro video playback diagnostic\n\n'
+        'Error: $error\n\n'
+        '$_diagnosticFileInfo\n\n'
+        'Player position: ${_pos.inMilliseconds} ms\n'
+        'Player duration: ${_dur.inMilliseconds} ms\n'
+        'Video size: ${state.width ?? 0} x ${state.height ?? 0}\n'
+        'Playing: $_playing';
+    debugPrint(report);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Playback diagnostic'),
+        content: SingleChildScrollView(
+          child: SelectableText(report),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report));
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Diagnostic copied')),
+                );
+              }
+            },
+            icon: const Icon(Icons.copy),
+            label: const Text('Copy'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    ).whenComplete(() {
+      _diagnosticDialogShowing = false;
+    });
   }
 
   void _showToast(String msg) {
