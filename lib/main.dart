@@ -1081,32 +1081,93 @@ class _MiniPlayingBarsState extends State<_MiniPlayingBars> with SingleTickerPro
   }
 }
 
-class AssetThumbWidget extends StatelessWidget {
+class AssetThumbWidget extends StatefulWidget {
   final AssetEntity asset;
   final int width;
   final int height;
-  const AssetThumbWidget({super.key, required this.asset, required this.width, required this.height});
-  static final Map<String, Future<Uint8List?>> _thumbnailCache = {};
+
+  const AssetThumbWidget({
+    super.key,
+    required this.asset,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  State<AssetThumbWidget> createState() => _AssetThumbWidgetState();
+}
+
+class _AssetThumbWidgetState extends State<AssetThumbWidget> {
+  static final Map<String, Uint8List?> _cache = {};
+  static Future<void> _thumbnailQueue = Future<void>.value();
+  Uint8List? _bytes;
+  bool _finished = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadThumbnail();
+  }
+
+  Future<void> _loadThumbnail() async {
+    final key = '${widget.asset.id}_${widget.width}x${widget.height}';
+    if (_cache.containsKey(key)) {
+      if (mounted) {
+        setState(() {
+          _bytes = _cache[key];
+          _finished = true;
+        });
+      }
+      return;
+    }
+
+    // Serialize native MediaStore thumbnail requests. This avoids launching
+    // many HEVC decoders at once while the media player is active.
+    final completer = Completer<Uint8List?>();
+    _thumbnailQueue = _thumbnailQueue.then((_) async {
+      try {
+        final data = await widget.asset.thumbnailDataWithSize(
+          ThumbnailSize(widget.width, widget.height),
+        );
+        _cache[key] = data;
+        if (_cache.length > 160) _cache.remove(_cache.keys.first);
+        completer.complete(data);
+      } catch (_) {
+        _cache[key] = null;
+        completer.complete(null);
+      }
+    });
+
+    final data = await completer.future;
+    if (!mounted) return;
+    setState(() {
+      _bytes = data;
+      _finished = true;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_thumbnailCache.length >= 120) _thumbnailCache.remove(_thumbnailCache.keys.first);
-    final cacheKey = '${asset.id}_${width}x$height';
-    final future = _thumbnailCache.putIfAbsent(
-      cacheKey,
-      () => asset.thumbnailDataWithSize(ThumbnailSize(width, height)),
-    );
+    if (_bytes != null) {
+      return RepaintBoundary(
+        child: Image.memory(
+          _bytes!,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          cacheWidth: widget.width,
+          cacheHeight: widget.height,
+          filterQuality: FilterQuality.low,
+        ),
+      );
+    }
     return RepaintBoundary(
-      child: FutureBuilder<Uint8List?>(
-        future: future,
-        builder: (_, snap) {
-          if (snap.data != null) {
-            return Image.memory(
-              snap.data!, fit: BoxFit.cover, gaplessPlayback: true,
-              cacheWidth: width, cacheHeight: height, filterQuality: FilterQuality.low,
-            );
-          }
-          return Container(color: Colors.white10, child: const Icon(Icons.video_file, color: Colors.white30));
-        },
+      child: Container(
+        color: Colors.white10,
+        alignment: Alignment.center,
+        child: Icon(
+          _finished ? Icons.video_file : Icons.hourglass_empty,
+          color: Colors.white30,
+        ),
       ),
     );
   }
