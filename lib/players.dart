@@ -915,11 +915,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   String? _gestureText;
   IconData? _gestureIcon;
   String? _toastMsg;
-  String _diagnosticFileInfo = 'No video file information captured.';
-  int _diagnosticFileSizeBytes = -1;
-  bool _diagnosticDialogShowing = false;
-  bool _diagnosticShownForCurrentLoad = false;
-  int _shortEndPositionTicks = 0;
   Timer? _hideTimer;
   Timer? _toastTimer;
   Timer? _vidSleepTimer;
@@ -975,26 +970,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.position.listen((p) {
       if (!mounted) return;
       if (!_isSeeking) _pos = p;
-      // Diagnostic-only fallback: some backends may not emit `completed`
-      // consistently. Detect a large file whose reported duration is very
-      // short once playback reaches and remains at its end. This never seeks,
-      // pauses, restarts, or otherwise changes playback.
-      if (_dur > Duration.zero &&
-          _dur <= const Duration(seconds: 15) &&
-          _diagnosticFileSizeBytes >= 5 * 1024 * 1024 &&
-          p >= _dur - const Duration(milliseconds: 900)) {
-        _shortEndPositionTicks++;
-        if (_shortEndPositionTicks >= 2) {
-          _showPlaybackDiagnostic(
-            'Short playback detected by position monitoring: the player '
-            'reached the reported end at ${_dur.inMilliseconds} ms for a '
-            'source file of $_diagnosticFileSizeBytes bytes. The player may '
-            'be seeing only a short segment of the file.',
-          );
-        }
-      } else if (p < _dur - const Duration(milliseconds: 900)) {
-        _shortEndPositionTicks = 0;
-      }
       String? found;
       if (_subs.isNotEmpty) {
         final ms = p.inMilliseconds;
@@ -1016,26 +991,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.playing.listen((pl) {
       if (!mounted) return;
       setState(() => _playing = pl);
-      // Some media backends stop at the short reported duration before the
-      // position stream emits enough final ticks. Check once after the stop
-      // event as a diagnostic-only fallback; do not alter playback.
-      if (!pl) {
-        Future.delayed(const Duration(milliseconds: 350), () {
-          if (!mounted || _diagnosticShownForCurrentLoad) return;
-          final nearEnd = _dur > Duration.zero &&
-              _dur <= const Duration(seconds: 15) &&
-              _diagnosticFileSizeBytes >= 5 * 1024 * 1024 &&
-              _pos >= _dur - const Duration(seconds: 1);
-          if (nearEnd) {
-            _showPlaybackDiagnostic(
-              'Short playback detected after playback stopped: reported '
-              'duration ${_dur.inMilliseconds} ms; source file size '
-              '$_diagnosticFileSizeBytes bytes. The player may be seeing '
-              'only a short segment of the file.',
-            );
-          }
-        });
-      }
     }));
     _subsList.add(_player.stream.tracks.listen((_) {
       if (mounted) setState(() {});
@@ -1046,7 +1001,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.error.listen((err) {
       if (mounted && err.isNotEmpty) {
         _showToast('Playback error: $err');
-        _showPlaybackDiagnostic(err);
       }
     }));
     _subsList.add(_player.stream.width.listen((w) {
@@ -1065,19 +1019,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }));
     _subsList.add(_player.stream.completed.listen((done) {
       if (!done || !mounted) return;
-      // Diagnostic-only: flag unusually short playback of a large file.
-      // This does not alter decoding, seeking, or playback behavior.
-      if (_dur > Duration.zero &&
-          _dur <= const Duration(seconds: 15) &&
-          _diagnosticFileSizeBytes >= 5 * 1024 * 1024) {
-        _showPlaybackDiagnostic(
-          'Short playback detected: the player reached the end after '
-          '${_dur.inSeconds} seconds, although the source file is '
-          '${_diagnosticFileSizeBytes} bytes. This may indicate that the '
-          'MP4 parser is reading only a short segment of the file.',
-        );
-        return;
-      }
       if (_vidSleepMode == -1) {
         _player.pause();
         setState(() {
@@ -1116,24 +1057,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       f = await widget.videos[i].originFile ?? await widget.videos[i].file;
     }
     if (f == null) return;
-    _diagnosticShownForCurrentLoad = false;
-    _shortEndPositionTicks = 0;
-
-    // Diagnostic-only snapshot: this does not alter the video or thumbnail pipeline.
-    try {
-      final exists = await f.exists();
-      final size = exists ? await f.length() : -1;
-      _diagnosticFileSizeBytes = size;
-      final modified = exists ? await f.lastModified() : null;
-      _diagnosticFileInfo = 'File path: ${f.path}\n'
-          'Exists: $exists\n'
-          'File size: ${size >= 0 ? size : 'unavailable'} bytes\n'
-          'Last modified: ${modified ?? 'unavailable'}';
-    } catch (e) {
-      _diagnosticFileSizeBytes = -1;
-      _diagnosticFileInfo = 'File path: ${f.path}\nFile metadata error: $e';
-    }
-
     if (GlobalAudio.player.playing) {
       await GlobalAudio.player.pause();
     }
@@ -1151,7 +1074,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     try {
       await _player.open(Media(f.path), play: true);
     } catch (e) {
-      if (mounted) _showPlaybackDiagnostic(e.toString());
+      if (mounted) _showToast('Playback error: $e');
       return;
     }
     // Ensure embedded subtitle rendering is enabled for the newly opened video.
@@ -1162,51 +1085,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     await PlayitVideoEqualizerController.apply(_player);
   }
 
-
-  void _showPlaybackDiagnostic(String error) {
-    if (!mounted || _diagnosticDialogShowing || _diagnosticShownForCurrentLoad) return;
-    _diagnosticDialogShowing = true;
-    _diagnosticShownForCurrentLoad = true;
-    final state = _player.state;
-    final report = 'PLAYit Pro video playback diagnostic\n\n'
-        'Error: $error\n\n'
-        '$_diagnosticFileInfo\n\n'
-        'Player position: ${_pos.inMilliseconds} ms\n'
-        'Player duration: ${_dur.inMilliseconds} ms\n'
-        'Video size: ${state.width ?? 0} x ${state.height ?? 0}\n'
-        'Playing: $_playing';
-    debugPrint(report);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Playback diagnostic'),
-        content: SingleChildScrollView(
-          child: SelectableText(report),
-        ),
-        actions: [
-          TextButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: report));
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Diagnostic copied')),
-                );
-              }
-            },
-            icon: const Icon(Icons.copy),
-            label: const Text('Copy'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    ).whenComplete(() {
-      _diagnosticDialogShowing = false;
-    });
-  }
 
   void _showToast(String msg) {
     _toastTimer?.cancel();
