@@ -916,8 +916,10 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   IconData? _gestureIcon;
   String? _toastMsg;
   String _diagnosticFileInfo = 'No video file information captured.';
+  int _diagnosticFileSizeBytes = -1;
   bool _diagnosticDialogShowing = false;
   bool _diagnosticShownForCurrentLoad = false;
+  int _shortEndPositionTicks = 0;
   Timer? _hideTimer;
   Timer? _toastTimer;
   Timer? _vidSleepTimer;
@@ -973,6 +975,27 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.position.listen((p) {
       if (!mounted) return;
       if (!_isSeeking) _pos = p;
+      // Diagnostic-only fallback: some backends may not emit `completed`
+      // consistently. Detect a large file whose reported duration is very
+      // short once playback reaches and remains at its end. This never seeks,
+      // pauses, restarts, or otherwise changes playback.
+      if (_dur > Duration.zero &&
+          _dur <= const Duration(seconds: 15) &&
+          _diagnosticFileSizeBytes >= 5 * 1024 * 1024 &&
+          _playing &&
+          p >= _dur - const Duration(milliseconds: 900)) {
+        _shortEndPositionTicks++;
+        if (_shortEndPositionTicks >= 5) {
+          _showPlaybackDiagnostic(
+            'Short playback detected by position monitoring: the player '
+            'reached the reported end at ${_dur.inMilliseconds} ms for a '
+            'source file of $_diagnosticFileSizeBytes bytes. The player may '
+            'be seeing only a short segment of the file.',
+          );
+        }
+      } else if (p < _dur - const Duration(milliseconds: 900)) {
+        _shortEndPositionTicks = 0;
+      }
       String? found;
       if (_subs.isNotEmpty) {
         final ms = p.inMilliseconds;
@@ -1022,6 +1045,19 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }));
     _subsList.add(_player.stream.completed.listen((done) {
       if (!done || !mounted) return;
+      // Diagnostic-only: flag unusually short playback of a large file.
+      // This does not alter decoding, seeking, or playback behavior.
+      if (_dur > Duration.zero &&
+          _dur <= const Duration(seconds: 15) &&
+          _diagnosticFileSizeBytes >= 5 * 1024 * 1024) {
+        _showPlaybackDiagnostic(
+          'Short playback detected: the player reached the end after '
+          '${_dur.inSeconds} seconds, although the source file is '
+          '${_diagnosticFileSizeBytes} bytes. This may indicate that the '
+          'MP4 parser is reading only a short segment of the file.',
+        );
+        return;
+      }
       if (_vidSleepMode == -1) {
         _player.pause();
         setState(() {
@@ -1061,17 +1097,20 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }
     if (f == null) return;
     _diagnosticShownForCurrentLoad = false;
+    _shortEndPositionTicks = 0;
 
     // Diagnostic-only snapshot: this does not alter the video or thumbnail pipeline.
     try {
       final exists = await f.exists();
       final size = exists ? await f.length() : -1;
+      _diagnosticFileSizeBytes = size;
       final modified = exists ? await f.lastModified() : null;
       _diagnosticFileInfo = 'File path: ${f.path}\n'
           'Exists: $exists\n'
           'File size: ${size >= 0 ? size : 'unavailable'} bytes\n'
           'Last modified: ${modified ?? 'unavailable'}';
     } catch (e) {
+      _diagnosticFileSizeBytes = -1;
       _diagnosticFileInfo = 'File path: ${f.path}\nFile metadata error: $e';
     }
 
