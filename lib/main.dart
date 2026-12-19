@@ -558,6 +558,30 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  Future<void> _checkAndroidMediaNotification() async {
+    GlobalAudio.recordDiagnostic('Android notification check: started');
+    try {
+      final result = await const MethodChannel('com.playit.pro/audio_fx')
+          .invokeMapMethod<String, dynamic>('getMediaNotificationDiagnostics');
+      if (result == null) {
+        GlobalAudio.recordDiagnostic('Android notification check: no response');
+        return;
+      }
+      GlobalAudio.recordDiagnostic('Android notifications enabled: ${result['notificationsEnabled']}');
+      GlobalAudio.recordDiagnostic('Media channel exists: ${result['channelExists']}');
+      GlobalAudio.recordDiagnostic('Media channel importance: ${result['channelImportance']}');
+      GlobalAudio.recordDiagnostic('Active app notifications: ${result['activeCount']}');
+      final active = result['activeNotifications'];
+      if (active is List) {
+        for (final item in active) {
+          GlobalAudio.recordDiagnostic('Active notification: $item');
+        }
+      }
+    } catch (e) {
+      GlobalAudio.recordDiagnostic('Android notification check FAILED: $e');
+    }
+  }
+
   void _openMusicDiagnostics() {
     showModalBottomSheet(
       context: context,
@@ -598,6 +622,15 @@ class _HomeShellState extends State<HomeShell> {
                   builder: (_, status, __) => Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Text('Service: $status', style: TextStyle(color: widget.accent)),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: _checkAndroidMediaNotification,
+                    icon: const Icon(Icons.notifications_active_outlined),
+                    label: const Text('Check Android notification status'),
+                    style: TextButton.styleFrom(foregroundColor: widget.accent),
                   ),
                 ),
                 const Divider(color: Colors.white24),
@@ -1896,4 +1929,5 @@ class MediaSearchDelegate extends SearchDelegate {
   }
 }
         
+
 
