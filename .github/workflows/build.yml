@@ -329,6 +329,7 @@ jobs:
           print(f"Generated and verified {main_file} for package {package_name}")
           PY
 
+          flutter pub add video_thumbnail
           flutter pub get
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
