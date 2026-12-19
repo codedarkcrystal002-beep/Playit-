@@ -22,17 +22,6 @@ class PlayitEqualizerController {
   // Recreating them on every slider movement can cause audible clicks/buzzing.
   static int _activeSessionId = 0;
 
-  // Reads MediaStore DATE_ADDED for music/video assets (seconds since epoch).
-  static Future<Map<String, int>> getMediaAddedDates({required bool isVideo}) async {
-    if (!Platform.isAndroid) return {};
-    final raw = await _fxChannel.invokeMapMethod<String, dynamic>(
-      'getMediaAddedDates',
-      {'isVideo': isVideo},
-    );
-    if (raw == null) return {};
-    return raw.map((key, value) => MapEntry(key, (value as num).toInt()));
-  }
-
   static bool enabled = false;
   static String preset = 'Normal';
   static List<double> bands = [0.0, 0.0, 0.0, 0.0, 0.0]; // -12.0 to +12.0 dB
@@ -638,11 +627,38 @@ class GlobalAudio {
   static int sleepMode = 0;
   static final ValueNotifier<int> sleepRemainingSec = ValueNotifier<int>(0);
   static bool _listenerAttached = false;
+  static final ValueNotifier<String> serviceStatus = ValueNotifier<String>('Initializing');
+  static final ValueNotifier<List<String>> diagnosticEntries = ValueNotifier<List<String>>(<String>[]);
+
+  static void recordDiagnostic(String message) {
+    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    final next = List<String>.from(diagnosticEntries.value)
+      ..add('[$stamp] $message');
+    if (next.length > 100) next.removeRange(0, next.length - 100);
+    diagnosticEntries.value = next;
+    if (message.startsWith('AudioService init:')) {
+      serviceStatus.value = message.replaceFirst('AudioService init: ', '');
+    }
+  }
+
+  static void clearDiagnostics() {
+    diagnosticEntries.value = <String>[];
+  }
 
   static void initListener() {
     if (_listenerAttached) return;
     _listenerAttached = true;
+    player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object error, StackTrace stack) {
+        recordDiagnostic('Player stream error: $error');
+      },
+    );
+    player.playingStream.listen((playing) {
+      recordDiagnostic('Player playing=$playing; processingState=${player.processingState}');
+    });
     player.androidAudioSessionIdStream.listen((sessionId) {
+      recordDiagnostic('Android audio session ID: ${sessionId ?? 'null'}');
       if (sessionId != null && sessionId > 0) {
         PlayitEqualizerController.saveAndApply(audioSessionId: sessionId);
       }
@@ -694,8 +710,13 @@ class GlobalAudio {
     currentTitle.value = song.title ?? 'Unknown Track';
     isPrivateTrack.value = false;
     final f = await song.originFile ?? await song.file;
-    if (f == null) return;
+    if (f == null) {
+      recordDiagnostic('Music playback stopped: media file could not be opened');
+      return;
+    }
 
+    recordDiagnostic('Music selected: ${song.title ?? 'Unknown Track'}');
+    try {
     Uri? defaultArtUri;
     if (wallPath != null && File(wallPath!).existsSync()) {
       defaultArtUri = Uri.file(wallPath!);
@@ -726,7 +747,10 @@ class GlobalAudio {
         );
       }
     }
-    if (sources.isEmpty) return;
+    if (sources.isEmpty) {
+      recordDiagnostic('Music playback stopped: no playable audio sources were created');
+      return;
+    }
     await player.setAudioSource(
       ja.ConcatenatingAudioSource(children: sources),
       initialIndex: validInitialIdx,
@@ -734,7 +758,14 @@ class GlobalAudio {
     await player.setLoopMode(playMode == 1 ? ja.LoopMode.one : ja.LoopMode.all);
     await player.setShuffleModeEnabled(playMode == 2);
     await applyEqualizer();
+    recordDiagnostic('Audio source loaded; starting playback');
     await player.play();
+    recordDiagnostic('player.play() completed; playing=${player.playing}; processingState=${player.processingState}');
+  } catch (e, st) {
+    recordDiagnostic('Music playback FAILED: $e');
+    recordDiagnostic(st.toString());
+    rethrow;
+  }
   }
 
   static Future<void> refreshNotificationArtwork() async {
@@ -798,6 +829,7 @@ class GlobalAudio {
     currentTitle.value = title;
     isPrivateTrack.value = true;
     try {
+      recordDiagnostic('Private music selected: $title');
       await player.setAudioSource(
         ja.AudioSource.uri(
           Uri.file(file.path),
@@ -812,7 +844,10 @@ class GlobalAudio {
       await player.setLoopMode(ja.LoopMode.off);
       await player.setShuffleModeEnabled(false);
       await player.play();
-    } catch (_) {
+      recordDiagnostic('Private music play() completed; playing=${player.playing}');
+    } catch (e, st) {
+      recordDiagnostic('Private music playback FAILED: $e');
+      recordDiagnostic(st.toString());
       currentTitle.value = null;
       isPrivateTrack.value = false;
       rethrow;
@@ -2011,7 +2046,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Text(_toastMsg!, style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold)),
                 ),
               ),
-            if (_isLocked && _showControls) ...[
+            if (_isLocked && _showControls)
               Positioned(
                 left: 12,
                 top: 0,
@@ -2034,24 +2069,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   ),
                 ),
               ),
-              // Screenshot is the only playback action exposed in Lock Mode.
-              Positioned(
-                right: 12,
-                top: 0,
-                bottom: 0,
-                child: Center(
-                  child: Material(
-                    color: Colors.black54,
-                    borderRadius: BorderRadius.circular(30),
-                    child: IconButton(
-                      tooltip: 'Capture Screenshot',
-                      icon: const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 26),
-                      onPressed: _captureFrame,
-                    ),
-                  ),
-                ),
-              ),
-            ],
             if (_showControls && !_isLocked) ...[
               Positioned(
                 top: 0,
