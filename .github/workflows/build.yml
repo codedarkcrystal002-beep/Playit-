@@ -40,13 +40,17 @@ jobs:
               '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
               '    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n'
           )
-          services = (
-              '        <service android:name="com.ryanheise.audioservice.AudioService" android:foregroundServiceType="mediaPlayback" android:exported="true">\n'
+          audio_service = (
+              '        <service android:name="com.ryanheise.audioservice.AudioService" android:foregroundServiceType="mediaPlayback" android:exported="true" android:stopWithTask="false">\n'
               '            <intent-filter><action android:name="android.media.browse.MediaBrowserService" /></intent-filter>\n'
               '        </service>\n'
+          )
+          media_receiver = (
               '        <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">\n'
               '            <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>\n'
               '        </receiver>\n'
+          )
+          cropper_activity = (
               '        <activity android:name="com.yalantis.ucrop.UCropActivity" android:screenOrientation="portrait" android:theme="@style/Theme.PlayitCropper"/>\n'
           )
 
@@ -69,8 +73,14 @@ jobs:
                   line = f'    <uses-permission android:name="{permission_name}"/>\n'
                   text = text.replace("<application", line + "    <application", 1)
 
+          # Add each media component independently so a partially configured
+          # manifest is repaired instead of silently skipping the missing part.
           if "com.ryanheise.audioservice.AudioService" not in text:
-              text = text.replace("</application>", services + "    </application>", 1)
+              text = text.replace("</application>", audio_service + "    </application>", 1)
+          if "com.ryanheise.audioservice.MediaButtonReceiver" not in text:
+              text = text.replace("</application>", media_receiver + "    </application>", 1)
+          if "com.yalantis.ucrop.UCropActivity" not in text:
+              text = text.replace("</application>", cropper_activity + "    </application>", 1)
 
           manifest.write_text(text)
 
@@ -250,7 +260,10 @@ jobs:
           '''
 
           main_file.write_text(kotlin_source)
-          print(f"Generated {main_file} for package {package_name}")
+          generated_source = main_file.read_text()
+          if "class MainActivity : AudioServiceFragmentActivity()" not in generated_source:
+              raise SystemExit("ERROR: MainActivity is not connected to AudioServiceFragmentActivity")
+          print(f"Generated and verified {main_file} for package {package_name}")
           PY
 
           flutter pub get
