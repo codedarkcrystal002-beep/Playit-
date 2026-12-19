@@ -114,6 +114,17 @@ jobs:
           </vector>
           """)
 
+          # Keep the custom notification icon in release builds. Android resource
+          # shrinking can otherwise remove this drawable because it is referenced
+          # by name from audio_service rather than directly from Dart/Kotlin code.
+          raw_dir = Path("android/app/src/main/res/raw")
+          raw_dir.mkdir(parents=True, exist_ok=True)
+          keep_file = raw_dir / "keep.xml"
+          keep_file.write_text("""<?xml version="1.0" encoding="utf-8"?>
+          <resources xmlns:tools="http://schemas.android.com/tools"
+              tools:keep="@drawable/ic_stat_playit" />
+          """)
+
           required = [
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
@@ -294,8 +305,11 @@ jobs:
           if "class MainActivity : AudioServiceFragmentActivity()" not in generated_source:
               raise SystemExit("ERROR: MainActivity is not connected to AudioServiceFragmentActivity")
           icon_file = Path("android/app/src/main/res/drawable/ic_stat_playit.xml")
+          keep_file = Path("android/app/src/main/res/raw/keep.xml")
           if not icon_file.exists():
               raise SystemExit("ERROR: Dedicated media notification icon was not generated")
+          if not keep_file.exists() or "@drawable/ic_stat_playit" not in keep_file.read_text():
+              raise SystemExit("ERROR: Media notification icon is not protected from release resource shrinking")
           print(f"Generated and verified {main_file} for package {package_name}")
           PY
 
@@ -303,18 +317,22 @@ jobs:
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
 
-          # The Kotlin source is checked above and Android compilation succeeded.
-          # Do not search raw DEX bytes for a class-name string: DEX/R8 packaging
-          # can make that textual check unreliable and cause false build failures.
+          # Fail the workflow if the generated APK did not compile the media-service
+          # Activity superclass. This prevents publishing an APK with only manifest
+          # declarations but no Activity integration (the issue found in the supplied APK).
           python3 - <<'PYAPK'
           from pathlib import Path
+          from zipfile import ZipFile
 
           apk = Path("build/app/outputs/flutter-apk/app-release.apk")
           if not apk.is_file():
               raise SystemExit("ERROR: Release APK was not generated")
-          if apk.stat().st_size < 10 * 1024 * 1024:
-              raise SystemExit("ERROR: Release APK size is unexpectedly small")
-          print(f"SUCCESS: Release APK generated ({apk.stat().st_size // (1024 * 1024)} MB).")
+          with ZipFile(apk) as archive:
+              dex_files = [name for name in archive.namelist() if name.startswith("classes") and name.endswith(".dex")]
+              dex_data = b"\n".join(archive.read(name) for name in dex_files)
+          if b"AudioServiceFragmentActivity" not in dex_data:
+              raise SystemExit("ERROR: APK is missing AudioServiceFragmentActivity integration; refusing to publish this APK")
+          print("SUCCESS: Compiled APK contains AudioServiceFragmentActivity integration.")
           PYAPK
 
       - name: Upload APK
