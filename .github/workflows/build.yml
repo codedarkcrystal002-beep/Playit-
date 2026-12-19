@@ -100,6 +100,20 @@ jobs:
               styles_text = styles_text.replace("</resources>", cropper_style + "\n</resources>")
           styles.write_text(styles_text)
 
+          # Use a dedicated monochrome small icon for Android media notifications.
+          # Launcher/adaptive icons are not ideal as status-bar notification icons.
+          drawable_dir = Path("android/app/src/main/res/drawable")
+          drawable_dir.mkdir(parents=True, exist_ok=True)
+          (drawable_dir / "ic_stat_playit.xml").write_text("""<vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF"
+                  android:pathData="M4,6h3v12h-3zM10.5,3h3v15h-3zM17,8h3v10h-3z" />
+          </vector>
+          """)
+
           required = [
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
@@ -133,6 +147,7 @@ jobs:
           kotlin_source = f'''package {package_name}
 
           import android.media.MediaScannerConnection
+          import android.provider.MediaStore
           import android.media.audiofx.BassBoost
           import android.media.audiofx.Equalizer
           import android.media.audiofx.PresetReverb
@@ -154,6 +169,21 @@ jobs:
                       .setMethodCallHandler {{ call, result ->
                           try {{
                               when (call.method) {{
+                                  "getMediaAddedDates" -> {{
+                                      val isVideo = call.argument<Boolean>("isVideo") ?: true
+                                      val mediaUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                                          else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                                      val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED)
+                                      val dates = mutableMapOf<String, Long>()
+                                      contentResolver.query(mediaUri, projection, null, null, null)?.use {{ cursor ->
+                                          val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                                          val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                                          while (cursor.moveToNext()) {{
+                                              dates[cursor.getLong(idColumn).toString()] = cursor.getLong(dateColumn)
+                                          }}
+                                      }}
+                                      result.success(dates)
+                                  }}
                                   "scanMedia" -> {{
                                       val path = call.argument<String>("path")
                                       if (path.isNullOrBlank()) {{
@@ -263,6 +293,9 @@ jobs:
           generated_source = main_file.read_text()
           if "class MainActivity : AudioServiceFragmentActivity()" not in generated_source:
               raise SystemExit("ERROR: MainActivity is not connected to AudioServiceFragmentActivity")
+          icon_file = Path("android/app/src/main/res/drawable/ic_stat_playit.xml")
+          if not icon_file.exists():
+              raise SystemExit("ERROR: Dedicated media notification icon was not generated")
           print(f"Generated and verified {main_file} for package {package_name}")
           PY
 
