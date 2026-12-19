@@ -329,9 +329,11 @@ jobs:
           print(f"Generated and verified {main_file} for package {package_name}")
           PY
 
+          # Ensure the package imported by main.dart is declared before resolution.
+          flutter pub add video_thumbnail
           flutter pub get
 
-          # video_thumbnail 0.5.6 still references the retired jcenter() repository.
+          # Patch the legacy Android repository declaration if this plugin version uses it. 0.5.6 still references the retired jcenter() repository.
           # Replace it in the resolved pub-cache Android Gradle file before Gradle config.
           python3 - <<'PYTHUMB'
           from pathlib import Path
