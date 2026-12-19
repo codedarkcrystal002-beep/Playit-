@@ -147,6 +147,10 @@ jobs:
           kotlin_source = f'''package {package_name}
 
           import android.media.MediaScannerConnection
+          import android.app.NotificationManager
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.Manifest
           import android.provider.MediaStore
           import android.media.audiofx.BassBoost
           import android.media.audiofx.Equalizer
@@ -169,6 +173,30 @@ jobs:
                       .setMethodCallHandler {{ call, result ->
                           try {{
                               when (call.method) {{
+                                  "getMediaNotificationDiagnostics" -> {{
+                                      val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                                      val channelId = "com.playit.pro.channel.audio"
+                                      val notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) manager.getNotificationChannel(channelId) else null
+                                      val serviceComponent = android.content.ComponentName(this, com.ryanheise.audioservice.AudioService::class.java)
+                                      var serviceDeclared = false
+                                      var serviceEnabled = false
+                                      try {{
+                                          val serviceInfo = packageManager.getServiceInfo(serviceComponent, PackageManager.MATCH_DISABLED_COMPONENTS)
+                                          serviceDeclared = true
+                                          serviceEnabled = serviceInfo.enabled
+                                      }} catch (_: PackageManager.NameNotFoundException) {{ }}
+                                      val postNotificationsGranted = if (Build.VERSION.SDK_INT >= 33) checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED else true
+                                      result.success(mapOf(
+                                          "androidVersion" to "${{Build.VERSION.RELEASE}} (SDK ${{Build.VERSION.SDK_INT}})",
+                                          "notificationsEnabled" to manager.areNotificationsEnabled(),
+                                          "postNotificationsGranted" to postNotificationsGranted,
+                                          "channelId" to channelId,
+                                          "channelFound" to (notificationChannel != null),
+                                          "channelImportance" to (notificationChannel?.importance ?: -1),
+                                          "audioServiceDeclared" to serviceDeclared,
+                                          "audioServiceEnabled" to serviceEnabled
+                                      ))
+                                  }}
                                   "getMediaAddedDates" -> {{
                                       val isVideo = call.argument<Boolean>("isVideo") ?: true
                                       val mediaUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -293,6 +321,8 @@ jobs:
           generated_source = main_file.read_text()
           if "class MainActivity : AudioServiceFragmentActivity()" not in generated_source:
               raise SystemExit("ERROR: MainActivity is not connected to AudioServiceFragmentActivity")
+          if '"getMediaNotificationDiagnostics"' not in generated_source:
+              raise SystemExit("ERROR: Music notification diagnostic method was not generated")
           icon_file = Path("android/app/src/main/res/drawable/ic_stat_playit.xml")
           if not icon_file.exists():
               raise SystemExit("ERROR: Dedicated media notification icon was not generated")
