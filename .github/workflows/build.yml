@@ -187,7 +187,7 @@ jobs:
                                       }} catch (_: PackageManager.NameNotFoundException) {{ }}
                                       val postNotificationsGranted = if (Build.VERSION.SDK_INT >= 33) checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED else true
                                       result.success(mapOf(
-                                          "androidVersion" to "${{Build.VERSION.RELEASE}} (SDK ${{Build.VERSION.SDK_INT}})",
+                                          "androidVersion" to "${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
                                           "notificationsEnabled" to manager.areNotificationsEnabled(),
                                           "postNotificationsGranted" to postNotificationsGranted,
                                           "channelId" to channelId,
