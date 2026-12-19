@@ -147,6 +147,8 @@ jobs:
           kotlin_source = f'''package {package_name}
 
           import android.media.MediaScannerConnection
+          import android.app.NotificationManager
+          import android.os.Build
           import android.provider.MediaStore
           import android.media.audiofx.BassBoost
           import android.media.audiofx.Equalizer
@@ -169,6 +171,29 @@ jobs:
                       .setMethodCallHandler {{ call, result ->
                           try {{
                               when (call.method) {{
+                                  "getMediaNotificationDiagnostics" -> {{
+                                      val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                                      val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                                          manager.getNotificationChannel("com.playit.pro.channel.audio") else null
+                                      val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+                                          manager.activeNotifications.map {{ item ->
+                                              val extras = item.notification.extras
+                                              mapOf(
+                                                  "id" to item.id,
+                                                  "tag" to item.tag,
+                                                  "channelId" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) item.notification.channelId else null,
+                                                  "title" to extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString(),
+                                                  "text" to extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
+                                              )
+                                          }} else emptyList<Map<String, Any?>>()
+                                      result.success(mapOf(
+                                          "notificationsEnabled" to manager.areNotificationsEnabled(),
+                                          "channelExists" to (channel != null),
+                                          "channelImportance" to (channel?.importance ?: -1),
+                                          "activeCount" to active.size,
+                                          "activeNotifications" to active
+                                      ))
+                                  }}
                                   "getMediaAddedDates" -> {{
                                       val isVideo = call.argument<Boolean>("isVideo") ?: true
                                       val mediaUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
