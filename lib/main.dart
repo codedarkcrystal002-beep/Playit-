@@ -20,12 +20,12 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.playit.pro.channel.music_controls.v2',
+    androidNotificationChannelId: 'com.playit.pro.channel.music_controls.v3',
     androidNotificationChannelName: 'PLAYit Pro Music Controls',
     // Keep the media notification visible while audio is playing.
     androidNotificationOngoing: true,
     androidNotificationClickStartsActivity: true,
-    androidNotificationIcon: 'mipmap/ic_launcher',
+    androidNotificationIcon: 'drawable/ic_stat_playit',
     androidStopForegroundOnPause: false,
     notificationColor: const Color(0xFFFF4D6D),
     androidNotificationChannelDescription: 'Music playback controls',
@@ -148,6 +148,8 @@ class _HomeShellState extends State<HomeShell> {
   Set<String> _hiddenIds = {};
   Set<String> _favIds = {};
   Map<String, String> _songArts = {};
+  Map<String, int> _videoAddedDates = {};
+  Map<String, int> _audioAddedDates = {};
   int _sortBy = 1;
   bool _sortAsc = true;
   bool _loading = true;
@@ -218,6 +220,18 @@ class _HomeShellState extends State<HomeShell> {
       return !(title.contains('jojo') && title.contains('s04e14'));
     }).toList();
 
+    // DATE_ADDED is the time an item was first added to Android's media library.
+    Map<String, int> videoAddedDates = {};
+    Map<String, int> audioAddedDates = {};
+    if (Platform.isAndroid) {
+      try {
+        videoAddedDates = await PlayitEqualizerController.getMediaAddedDates(isVideo: true);
+        audioAddedDates = await PlayitEqualizerController.getMediaAddedDates(isVideo: false);
+      } catch (_) {
+        // Use AssetEntity's date as a safe fallback if MediaStore lookup fails.
+      }
+    }
+
     final nonEmptyVids = <AssetPathEntity>[];
     for (final f in vPaths) {
       if (!f.isAll && (await f.assetCountAsync) > 0) nonEmptyVids.add(f);
@@ -230,6 +244,8 @@ class _HomeShellState extends State<HomeShell> {
     setState(() {
       _videos = vids;
       _audios = auds;
+      _videoAddedDates = videoAddedDates;
+      _audioAddedDates = audioAddedDates;
       _vidFolders = nonEmptyVids;
       _audFolders = nonEmptyAuds;
       _permDenied = false;
@@ -258,10 +274,12 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _applySort() {
-    int cmp(AssetEntity a, AssetEntity b) {
+    int cmp(AssetEntity a, AssetEntity b, Map<String, int> addedDates) {
       int res = 0;
       if (_sortBy == 0) {
-        res = b.createDateTime.compareTo(a.createDateTime);
+        final aAdded = addedDates[a.id] ?? (a.createDateTime.millisecondsSinceEpoch ~/ 1000);
+        final bAdded = addedDates[b.id] ?? (b.createDateTime.millisecondsSinceEpoch ~/ 1000);
+        res = bAdded.compareTo(aAdded);
       } else if (_sortBy == 1) {
         res = _naturalCompare(a.title ?? '', b.title ?? '');
       } else if (_sortBy == 2) {
@@ -273,12 +291,13 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     setState(() {
-      _videos.sort(cmp);
-      _audios.sort(cmp);
+      _videos.sort((a, b) => cmp(a, b, _videoAddedDates));
+      _audios.sort((a, b) => cmp(a, b, _audioAddedDates));
       _vidFolders.sort((a, b) => _sortAsc ? _naturalCompare(a.name, b.name) : _naturalCompare(b.name, a.name));
       _audFolders.sort((a, b) => _sortAsc ? _naturalCompare(a.name, b.name) : _naturalCompare(b.name, a.name));
     });
   }
+
     Future<void> _setSongCover(String id) async {
     final xf = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (xf == null) return;
@@ -1209,6 +1228,7 @@ class FolderItemsScreen extends StatefulWidget {
 
 class _FolderItemsScreenState extends State<FolderItemsScreen> {
   List<AssetEntity> _list = [];
+  Map<String, int> _mediaAddedDates = {};
   int _sortBy = 1;
   bool _sortAsc = true;
 
@@ -1222,7 +1242,19 @@ class _FolderItemsScreenState extends State<FolderItemsScreen> {
     final c = await widget.folder.assetCountAsync;
     if (c > 0) {
       final raw = await widget.folder.getAssetListRange(start: 0, end: c);
-      setState(() => _list = raw.where((e) => !widget.hiddenIds.contains(e.id)).toList());
+      final visible = raw.where((e) => !widget.hiddenIds.contains(e.id)).toList();
+      Map<String, int> addedDates = {};
+      if (Platform.isAndroid && visible.isNotEmpty) {
+        try {
+          addedDates = await PlayitEqualizerController.getMediaAddedDates(isVideo: widget.isVid);
+        } catch (_) {
+          // Use AssetEntity's date as a safe fallback.
+        }
+      }
+      setState(() {
+        _list = visible;
+        _mediaAddedDates = addedDates;
+      });
       _applySort();
     }
   }
@@ -1249,7 +1281,9 @@ class _FolderItemsScreenState extends State<FolderItemsScreen> {
     int cmp(AssetEntity a, AssetEntity b) {
       int res = 0;
       if (_sortBy == 0) {
-        res = b.createDateTime.compareTo(a.createDateTime);
+        final aAdded = _mediaAddedDates[a.id] ?? (a.createDateTime.millisecondsSinceEpoch ~/ 1000);
+        final bAdded = _mediaAddedDates[b.id] ?? (b.createDateTime.millisecondsSinceEpoch ~/ 1000);
+        res = bAdded.compareTo(aAdded);
       } else if (_sortBy == 1) {
         res = _naturalCompare(a.title ?? '', b.title ?? '');
       } else if (_sortBy == 2) {
