@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:video_thumbnail/video_thumbnail.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -1110,7 +1111,7 @@ class _AssetThumbWidgetState extends State<AssetThumbWidget> {
   }
 
   Future<void> _loadThumbnail() async {
-    final key = '${widget.asset.id}_${widget.width}x${widget.height}';
+    final key = '${widget.asset.id}_${widget.width}x${widget.height}_frame12s';
     if (_cache.containsKey(key)) {
       if (mounted) {
         setState(() {
@@ -1121,21 +1122,42 @@ class _AssetThumbWidgetState extends State<AssetThumbWidget> {
       return;
     }
 
-    // Serialize native MediaStore thumbnail requests. This avoids launching
-    // many HEVC decoders at once while the media player is active.
+    // Keep all thumbnail extraction serialized. The 12-second frame avoids
+    // VidMate's initial 10-second unsupported-format intro frame when present.
+    // If that frame cannot be decoded (short video/unsupported codec), fall
+    // back to Android MediaStore's existing thumbnail path.
     final completer = Completer<Uint8List?>();
     _thumbnailQueue = _thumbnailQueue.then((_) async {
+      Uint8List? data;
       try {
-        final data = await widget.asset.thumbnailDataWithSize(
-          ThumbnailSize(widget.width, widget.height),
-        );
-        _cache[key] = data;
-        if (_cache.length > 160) _cache.remove(_cache.keys.first);
-        completer.complete(data);
+        final file = await widget.asset.file;
+        if (file != null && await file.exists()) {
+          data = await VideoThumbnail.thumbnailData(
+            video: file.path,
+            imageFormat: ImageFormat.JPEG,
+            maxWidth: widget.width,
+            maxHeight: widget.height,
+            timeMs: 12000,
+            quality: 78,
+          );
+        }
       } catch (_) {
-        _cache[key] = null;
-        completer.complete(null);
+        data = null;
       }
+
+      if (data == null || data.isEmpty) {
+        try {
+          data = await widget.asset.thumbnailDataWithSize(
+            ThumbnailSize(widget.width, widget.height),
+          );
+        } catch (_) {
+          data = null;
+        }
+      }
+
+      _cache[key] = data;
+      if (_cache.length > 160) _cache.remove(_cache.keys.first);
+      completer.complete(data);
     });
 
     final data = await completer.future;
