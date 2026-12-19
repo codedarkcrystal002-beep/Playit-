@@ -147,9 +147,11 @@ jobs:
           kotlin_source = f'''package {package_name}
 
           import android.media.MediaScannerConnection
+          import android.provider.MediaStore
+          import android.app.NotificationChannel
           import android.app.NotificationManager
           import android.os.Build
-          import android.provider.MediaStore
+          import android.content.Context
           import android.media.audiofx.BassBoost
           import android.media.audiofx.Equalizer
           import android.media.audiofx.PresetReverb
@@ -165,35 +167,29 @@ jobs:
               private var virtualizer: Virtualizer? = null
               private var reverb: PresetReverb? = null
 
+              override fun onCreate(savedInstanceState: android.os.Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                      val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      val channel = NotificationChannel(
+                          "com.playit.pro.channel.audio",
+                          "PLAYit Pro Audio",
+                          NotificationManager.IMPORTANCE_LOW
+                      ).apply {{
+                          description = "Music playback controls"
+                          setShowBadge(false)
+                          lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                      }}
+                      manager.createNotificationChannel(channel)
+                  }}
+              }}
+
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
                   super.configureFlutterEngine(flutterEngine)
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
                       .setMethodCallHandler {{ call, result ->
                           try {{
                               when (call.method) {{
-                                  "getMediaNotificationDiagnostics" -> {{
-                                      val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                                      val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                                          manager.getNotificationChannel("com.playit.pro.channel.audio") else null
-                                      val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
-                                          manager.activeNotifications.map {{ item ->
-                                              val extras = item.notification.extras
-                                              mapOf(
-                                                  "id" to item.id,
-                                                  "tag" to item.tag,
-                                                  "channelId" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) item.notification.channelId else null,
-                                                  "title" to extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString(),
-                                                  "text" to extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
-                                              )
-                                          }} else emptyList<Map<String, Any?>>()
-                                      result.success(mapOf(
-                                          "notificationsEnabled" to manager.areNotificationsEnabled(),
-                                          "channelExists" to (channel != null),
-                                          "channelImportance" to (channel?.importance ?: -1),
-                                          "activeCount" to active.size,
-                                          "activeNotifications" to active
-                                      ))
-                                  }}
                                   "getMediaAddedDates" -> {{
                                       val isVideo = call.argument<Boolean>("isVideo") ?: true
                                       val mediaUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -328,18 +324,22 @@ jobs:
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
 
-          # The Kotlin source is checked above and Android compilation succeeded.
-          # Do not search raw DEX bytes for a class-name string: DEX/R8 packaging
-          # can make that textual check unreliable and cause false build failures.
+          # Fail the workflow if the generated APK did not compile the media-service
+          # Activity superclass. This prevents publishing an APK with only manifest
+          # declarations but no Activity integration (the issue found in the supplied APK).
           python3 - <<'PYAPK'
           from pathlib import Path
+          from zipfile import ZipFile
 
           apk = Path("build/app/outputs/flutter-apk/app-release.apk")
           if not apk.is_file():
               raise SystemExit("ERROR: Release APK was not generated")
-          if apk.stat().st_size < 10 * 1024 * 1024:
-              raise SystemExit("ERROR: Release APK size is unexpectedly small")
-          print(f"SUCCESS: Release APK generated ({apk.stat().st_size // (1024 * 1024)} MB).")
+          with ZipFile(apk) as archive:
+              dex_files = [name for name in archive.namelist() if name.startswith("classes") and name.endswith(".dex")]
+              dex_data = b"\n".join(archive.read(name) for name in dex_files)
+          if b"AudioServiceFragmentActivity" not in dex_data:
+              raise SystemExit("ERROR: APK is missing AudioServiceFragmentActivity integration; refusing to publish this APK")
+          print("SUCCESS: Compiled APK contains AudioServiceFragmentActivity integration.")
           PYAPK
 
       - name: Upload APK
