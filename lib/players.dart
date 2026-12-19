@@ -982,10 +982,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       if (_dur > Duration.zero &&
           _dur <= const Duration(seconds: 15) &&
           _diagnosticFileSizeBytes >= 5 * 1024 * 1024 &&
-          _playing &&
           p >= _dur - const Duration(milliseconds: 900)) {
         _shortEndPositionTicks++;
-        if (_shortEndPositionTicks >= 5) {
+        if (_shortEndPositionTicks >= 2) {
           _showPlaybackDiagnostic(
             'Short playback detected by position monitoring: the player '
             'reached the reported end at ${_dur.inMilliseconds} ms for a '
@@ -1015,7 +1014,28 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       if (mounted && d > Duration.zero) setState(() => _dur = d);
     }));
     _subsList.add(_player.stream.playing.listen((pl) {
-      if (mounted) setState(() => _playing = pl);
+      if (!mounted) return;
+      setState(() => _playing = pl);
+      // Some media backends stop at the short reported duration before the
+      // position stream emits enough final ticks. Check once after the stop
+      // event as a diagnostic-only fallback; do not alter playback.
+      if (!pl) {
+        Future.delayed(const Duration(milliseconds: 350), () {
+          if (!mounted || _diagnosticShownForCurrentLoad) return;
+          final nearEnd = _dur > Duration.zero &&
+              _dur <= const Duration(seconds: 15) &&
+              _diagnosticFileSizeBytes >= 5 * 1024 * 1024 &&
+              _pos >= _dur - const Duration(seconds: 1);
+          if (nearEnd) {
+            _showPlaybackDiagnostic(
+              'Short playback detected after playback stopped: reported '
+              'duration ${_dur.inMilliseconds} ms; source file size '
+              '$_diagnosticFileSizeBytes bytes. The player may be seeing '
+              'only a short segment of the file.',
+            );
+          }
+        });
+      }
     }));
     _subsList.add(_player.stream.tracks.listen((_) {
       if (mounted) setState(() {});
