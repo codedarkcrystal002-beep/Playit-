@@ -335,22 +335,40 @@ jobs:
           # Replace it in the resolved pub-cache Android Gradle file before Gradle config.
           python3 - <<'PYTHUMB'
           from pathlib import Path
+          import json
           import os
+          from urllib.parse import urlparse, unquote
 
-          pub_cache = Path(os.environ.get("PUB_CACHE", str(Path.home() / ".pub-cache")))
-          plugin_gradle = pub_cache / "hosted" / "pub.dev" / "video_thumbnail-0.5.6" / "android" / "build.gradle"
-          if not plugin_gradle.exists():
-              matches = list((pub_cache / "hosted" / "pub.dev").glob("video_thumbnail-*/android/build.gradle"))
-              if not matches:
-                  raise SystemExit("ERROR: video_thumbnail Android build.gradle was not found in pub cache")
-              plugin_gradle = matches[0]
+          # Resolve the plugin from Flutter's package_config.json instead of
+          # assuming a particular PUB_CACHE directory or package version.
+          package_config = Path(".dart_tool/package_config.json")
+          if not package_config.is_file():
+              raise SystemExit("ERROR: Flutter package_config.json was not generated")
+          config = json.loads(package_config.read_text())
+          entry = next((p for p in config.get("packages", []) if p.get("name") == "video_thumbnail"), None)
+          if entry is None:
+              raise SystemExit("ERROR: video_thumbnail is missing from Flutter package resolution")
+
+          root_uri = entry["rootUri"]
+          parsed = urlparse(root_uri)
+          if parsed.scheme == "file":
+              package_root = Path(unquote(parsed.path))
+          else:
+              package_root = (package_config.parent / unquote(root_uri)).resolve()
+          plugin_gradle = package_root / "android" / "build.gradle"
+          if not plugin_gradle.is_file():
+              # Some plugin releases use Kotlin Gradle scripts.
+              plugin_gradle = package_root / "android" / "build.gradle.kts"
+          if not plugin_gradle.is_file():
+              raise SystemExit(f"ERROR: video_thumbnail Android Gradle file not found under {package_root}")
+
           plugin_text = plugin_gradle.read_text()
           if "jcenter()" in plugin_text:
               plugin_text = plugin_text.replace("jcenter()", "mavenCentral()")
               plugin_gradle.write_text(plugin_text)
           if "jcenter()" in plugin_gradle.read_text():
               raise SystemExit("ERROR: Could not patch retired jcenter() repository in video_thumbnail")
-          print(f"Patched legacy video_thumbnail Gradle repository: {plugin_gradle}")
+          print(f"Verified video_thumbnail Android Gradle file: {plugin_gradle}")
           PYTHUMB
 
           dart run flutter_launcher_icons
