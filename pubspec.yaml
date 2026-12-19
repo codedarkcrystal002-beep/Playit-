@@ -16,6 +16,7 @@ dependencies:
   just_audio_background: ^0.0.1-beta.17
   permission_handler: ^11.3.0
   photo_manager: ^3.0.0
+  video_thumbnail: ^0.5.6
   image_picker: ^1.0.7
   image_cropper: ^8.0.2
   shared_preferences: ^2.2.2
