@@ -4,7 +4,6 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,29 +19,21 @@ import 'me_screens.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-
-  // Diagnostic build: never hide AudioService startup failures.
-  try {
-    await JustAudioBackground.init(
-      androidNotificationChannelId: 'com.playit.pro.channel.audio',
-      androidNotificationChannelName: 'PLAYit Pro Audio',
-      androidNotificationOngoing: true,
-      androidStopForegroundOnPause: false,
-      notificationColor: const Color(0xFFFF4D6D),
-      androidNotificationChannelDescription: 'Music playback controls',
-    );
-    GlobalAudio.recordDiagnostic('AudioService init: SUCCESS');
-  } catch (e, st) {
-    GlobalAudio.recordDiagnostic('AudioService init: FAILED - $e');
-    GlobalAudio.recordDiagnostic(st.toString());
-  }
-
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.playit.pro.channel.audio',
+    androidNotificationChannelName: 'PLAYit Pro Audio',
+    // Keep the media notification visible while audio is playing.
+    androidNotificationOngoing: true,
+    androidStopForegroundOnPause: false,
+    notificationColor: const Color(0xFFFF4D6D),
+    androidNotificationChannelDescription: 'Music playback controls',
+    androidNotificationIcon: 'drawable/ic_stat_playit',
+  );
   if (Platform.isAndroid) {
     try {
-      final status = await Permission.notification.request();
-      GlobalAudio.recordDiagnostic('Notification permission: ${status.name}');
-    } catch (e) {
-      GlobalAudio.recordDiagnostic('Notification permission request error: $e');
+      await Permission.notification.request();
+    } catch (_) {
+      // Keep app startup working if notification permission cannot be requested.
     }
   }
   runApp(const PlayitApp());
@@ -482,11 +473,7 @@ class _HomeShellState extends State<HomeShell> {
               style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold, fontSize: 23),
             ),
             actions: [
-              IconButton(
-                tooltip: 'Music diagnostics',
-                icon: const Icon(Icons.bug_report_outlined, color: Colors.white70),
-                onPressed: _openMusicDiagnostics,
-              ),
+              
               if (_navIndex != 2)
                 IconButton(icon: const Icon(Icons.search, color: Colors.white), onPressed: _openSearch),
               if (showSortBtn)
@@ -557,113 +544,7 @@ class _HomeShellState extends State<HomeShell> {
       ],
     );
   }
-
-  Future<void> _checkAndroidMediaNotification() async {
-    GlobalAudio.recordDiagnostic('Android notification check: started');
-    try {
-      final result = await const MethodChannel('com.playit.pro/audio_fx')
-          .invokeMapMethod<String, dynamic>('getMediaNotificationDiagnostics');
-      if (result == null) {
-        GlobalAudio.recordDiagnostic('Android notification check: no response');
-        return;
-      }
-      GlobalAudio.recordDiagnostic('Android notifications enabled: ${result['notificationsEnabled']}');
-      GlobalAudio.recordDiagnostic('Media channel exists: ${result['channelExists']}');
-      GlobalAudio.recordDiagnostic('Media channel importance: ${result['channelImportance']}');
-      GlobalAudio.recordDiagnostic('Active app notifications: ${result['activeCount']}');
-      final active = result['activeNotifications'];
-      if (active is List) {
-        for (final item in active) {
-          GlobalAudio.recordDiagnostic('Active notification: $item');
-        }
-      }
-    } catch (e) {
-      GlobalAudio.recordDiagnostic('Android notification check FAILED: $e');
-    }
-  }
-
-  void _openMusicDiagnostics() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF171B14),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: SizedBox(
-            height: MediaQuery.of(ctx).size.height * 0.62,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text('Music Service Diagnostics',
-                        style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                    ),
-                    IconButton(
-                      tooltip: 'Copy diagnostics',
-                      icon: const Icon(Icons.copy_rounded, color: Colors.white70),
-                      onPressed: () {
-                        final report = GlobalAudio.diagnosticEntries.value.join('\n');
-                        Clipboard.setData(ClipboardData(text: report));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Diagnostics copied')),
-                        );
-                      },
-                    ),
-                  ],
-                ),
-                ValueListenableBuilder<String>(
-                  valueListenable: GlobalAudio.serviceStatus,
-                  builder: (_, status, __) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Text('Service: $status', style: TextStyle(color: widget.accent)),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: _checkAndroidMediaNotification,
-                    icon: const Icon(Icons.notifications_active_outlined),
-                    label: const Text('Check Android notification status'),
-                    style: TextButton.styleFrom(foregroundColor: widget.accent),
-                  ),
-                ),
-                const Divider(color: Colors.white24),
-                Expanded(
-                  child: ValueListenableBuilder<List<String>>(
-                    valueListenable: GlobalAudio.diagnosticEntries,
-                    builder: (_, entries, __) => entries.isEmpty
-                        ? const Center(child: Text('No diagnostic events yet', style: TextStyle(color: Colors.white54)))
-                        : ListView.builder(
-                            itemCount: entries.length,
-                            itemBuilder: (_, i) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: SelectableText(entries[i], style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                            ),
-                          ),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: GlobalAudio.clearDiagnostics,
-                    child: Text('Clear log', style: TextStyle(color: widget.accent)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMediaTab(bool isVid) {
+    Widget _buildMediaTab(bool isVid) {
     final sub = isVid ? _videoSubTab : _musicSubTab;
     final subCtrl = isVid ? _vidSubCtrl : _audSubCtrl;
     return Column(
@@ -1929,5 +1810,4 @@ class MediaSearchDelegate extends SearchDelegate {
   }
 }
         
-
 
