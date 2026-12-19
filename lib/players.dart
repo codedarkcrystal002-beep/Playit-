@@ -2011,7 +2011,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Text(_toastMsg!, style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold)),
                 ),
               ),
-            if (_isLocked && _showControls)
+            if (_isLocked && _showControls) ...[
               Positioned(
                 left: 12,
                 top: 0,
@@ -2034,6 +2034,24 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   ),
                 ),
               ),
+              // Screenshot is the only playback action exposed in Lock Mode.
+              Positioned(
+                right: 12,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Material(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(30),
+                    child: IconButton(
+                      tooltip: 'Capture Screenshot',
+                      icon: const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 26),
+                      onPressed: _captureFrame,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             if (_showControls && !_isLocked) ...[
               Positioned(
                 top: 0,
