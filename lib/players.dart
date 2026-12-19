@@ -22,6 +22,17 @@ class PlayitEqualizerController {
   // Recreating them on every slider movement can cause audible clicks/buzzing.
   static int _activeSessionId = 0;
 
+  // Reads MediaStore DATE_ADDED for music/video assets (seconds since epoch).
+  static Future<Map<String, int>> getMediaAddedDates({required bool isVideo}) async {
+    if (!Platform.isAndroid) return {};
+    final raw = await _fxChannel.invokeMapMethod<String, dynamic>(
+      'getMediaAddedDates',
+      {'isVideo': isVideo},
+    );
+    if (raw == null) return {};
+    return raw.map((key, value) => MapEntry(key, (value as num).toInt()));
+  }
+
   static bool enabled = false;
   static String preset = 'Normal';
   static List<double> bands = [0.0, 0.0, 0.0, 0.0, 0.0]; // -12.0 to +12.0 dB
