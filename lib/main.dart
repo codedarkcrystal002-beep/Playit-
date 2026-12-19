@@ -4,7 +4,9 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:video_thumbnail/video_thumbnail.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -27,7 +29,6 @@ Future<void> main() async {
     androidStopForegroundOnPause: false,
     notificationColor: const Color(0xFFFF4D6D),
     androidNotificationChannelDescription: 'Music playback controls',
-    androidNotificationIcon: 'drawable/ic_stat_playit',
   );
   if (Platform.isAndroid) {
     try {
@@ -151,6 +152,56 @@ class _HomeShellState extends State<HomeShell> {
   bool _sortAsc = true;
   bool _loading = true;
   bool _permDenied = false;
+
+  Future<void> _showMusicNotificationDiagnostic() async {
+    const channel = MethodChannel('com.playit.pro/audio_fx');
+    Map<dynamic, dynamic> native = {};
+    String nativeError = '';
+    try {
+      final result = await channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getMediaNotificationDiagnostics',
+      );
+      native = result ?? {};
+    } on PlatformException catch (e) {
+      nativeError = '${e.code}: ${e.message ?? 'Unknown Android error'}';
+    } on MissingPluginException {
+      nativeError = 'Android diagnostic method missing. Rebuild the latest APK.';
+    } catch (e) {
+      nativeError = e.toString();
+    }
+
+    final player = GlobalAudio.player;
+    final lines = <String>[
+      'Android version: ${native['androidVersion'] ?? 'Unknown'}',
+      'App notifications enabled: ${native['notificationsEnabled'] ?? 'Unknown'}',
+      'POST_NOTIFICATIONS granted: ${native['postNotificationsGranted'] ?? 'Unknown'}',
+      'Channel ID: ${native['channelId'] ?? 'Unknown'}',
+      'Channel found: ${native['channelFound'] ?? 'Unknown'}',
+      'Channel importance: ${native['channelImportance'] ?? 'Unknown'}',
+      'AudioService declared: ${native['audioServiceDeclared'] ?? 'Unknown'}',
+      'AudioService enabled: ${native['audioServiceEnabled'] ?? 'Unknown'}',
+      'Music playing: ${player.playing}',
+      'Player state: ${player.processingState.name}',
+      'Current track: ${GlobalAudio.currentTitle.value ?? 'None'}',
+    ];
+    if (nativeError.isNotEmpty) lines.add('Diagnostic error: $nativeError');
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF171B18),
+        title: const Text('Music Notification Diagnostic'),
+        content: SingleChildScrollView(child: SelectableText(lines.join('\n'))),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text('CLOSE', style: TextStyle(color: widget.accent)),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -1012,6 +1063,11 @@ class _HomeShellState extends State<HomeShell> {
                   onPressed: GlobalAudio.isPrivateTrack.value ? null : GlobalAudio.next,
                 ),
                 IconButton(
+                  icon: const Icon(Icons.bug_report_outlined, color: Colors.white70, size: 20),
+                  tooltip: 'Music notification diagnostic',
+                  onPressed: _showMusicNotificationDiagnostic,
+                ),
+                IconButton(
                   icon: const Icon(Icons.close, color: Colors.white70, size: 22),
                   tooltip: 'Stop & Close',
                   onPressed: GlobalAudio.stopAndClose,
@@ -1111,7 +1167,7 @@ class _AssetThumbWidgetState extends State<AssetThumbWidget> {
   }
 
   Future<void> _loadThumbnail() async {
-    final key = '${widget.asset.id}_${widget.width}x${widget.height}_mediastore';
+    final key = '${widget.asset.id}_${widget.width}x${widget.height}_frame12s';
     if (_cache.containsKey(key)) {
       if (mounted) {
         setState(() {
@@ -1122,18 +1178,37 @@ class _AssetThumbWidgetState extends State<AssetThumbWidget> {
       return;
     }
 
-    // Keep thumbnail extraction serialized and use Android MediaStore.
-    // The optional video_thumbnail plugin was removed because its Android
-    // Gradle script is incompatible with this project's current Gradle setup.
+    // Keep all thumbnail extraction serialized. The 12-second frame avoids
+    // VidMate's initial 10-second unsupported-format intro frame when present.
+    // If that frame cannot be decoded (short video/unsupported codec), fall
+    // back to Android MediaStore's existing thumbnail path.
     final completer = Completer<Uint8List?>();
     _thumbnailQueue = _thumbnailQueue.then((_) async {
       Uint8List? data;
       try {
-        data = await widget.asset.thumbnailDataWithSize(
-          ThumbnailSize(widget.width, widget.height),
-        );
+        final file = await widget.asset.file;
+        if (file != null && await file.exists()) {
+          data = await VideoThumbnail.thumbnailData(
+            video: file.path,
+            imageFormat: ImageFormat.JPEG,
+            maxWidth: widget.width,
+            maxHeight: widget.height,
+            timeMs: 12000,
+            quality: 78,
+          );
+        }
       } catch (_) {
         data = null;
+      }
+
+      if (data == null || data.isEmpty) {
+        try {
+          data = await widget.asset.thumbnailDataWithSize(
+            ThumbnailSize(widget.width, widget.height),
+          );
+        } catch (_) {
+          data = null;
+        }
       }
 
       _cache[key] = data;
