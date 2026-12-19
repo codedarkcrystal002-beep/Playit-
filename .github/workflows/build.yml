@@ -303,6 +303,24 @@ jobs:
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
 
+          # Fail the workflow if the generated APK did not compile the media-service
+          # Activity superclass. This prevents publishing an APK with only manifest
+          # declarations but no Activity integration (the issue found in the supplied APK).
+          python3 - <<'PYAPK'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          apk = Path("build/app/outputs/flutter-apk/app-release.apk")
+          if not apk.is_file():
+              raise SystemExit("ERROR: Release APK was not generated")
+          with ZipFile(apk) as archive:
+              dex_files = [name for name in archive.namelist() if name.startswith("classes") and name.endswith(".dex")]
+              dex_data = b"\n".join(archive.read(name) for name in dex_files)
+          if b"AudioServiceFragmentActivity" not in dex_data:
+              raise SystemExit("ERROR: APK is missing AudioServiceFragmentActivity integration; refusing to publish this APK")
+          print("SUCCESS: Compiled APK contains AudioServiceFragmentActivity integration.")
+          PYAPK
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
