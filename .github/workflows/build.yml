@@ -329,8 +329,30 @@ jobs:
           print(f"Generated and verified {main_file} for package {package_name}")
           PY
 
-          flutter pub add video_thumbnail
           flutter pub get
+
+          # video_thumbnail 0.5.6 still references the retired jcenter() repository.
+          # Replace it in the resolved pub-cache Android Gradle file before Gradle config.
+          python3 - <<'PYTHUMB'
+          from pathlib import Path
+          import os
+
+          pub_cache = Path(os.environ.get("PUB_CACHE", str(Path.home() / ".pub-cache")))
+          plugin_gradle = pub_cache / "hosted" / "pub.dev" / "video_thumbnail-0.5.6" / "android" / "build.gradle"
+          if not plugin_gradle.exists():
+              matches = list((pub_cache / "hosted" / "pub.dev").glob("video_thumbnail-*/android/build.gradle"))
+              if not matches:
+                  raise SystemExit("ERROR: video_thumbnail Android build.gradle was not found in pub cache")
+              plugin_gradle = matches[0]
+          plugin_text = plugin_gradle.read_text()
+          if "jcenter()" in plugin_text:
+              plugin_text = plugin_text.replace("jcenter()", "mavenCentral()")
+              plugin_gradle.write_text(plugin_text)
+          if "jcenter()" in plugin_gradle.read_text():
+              raise SystemExit("ERROR: Could not patch retired jcenter() repository in video_thumbnail")
+          print(f"Patched legacy video_thumbnail Gradle repository: {plugin_gradle}")
+          PYTHUMB
+
           dart run flutter_launcher_icons
           flutter build apk --release --no-tree-shake-icons
 
