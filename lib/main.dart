@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,22 +20,29 @@ import 'me_screens.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.playit.pro.channel.music_controls.v3',
-    androidNotificationChannelName: 'PLAYit Pro Music Controls',
-    // Keep the media notification visible while audio is playing.
-    androidNotificationOngoing: true,
-    androidNotificationClickStartsActivity: true,
-    androidNotificationIcon: 'drawable/ic_stat_playit',
-    androidStopForegroundOnPause: false,
-    notificationColor: const Color(0xFFFF4D6D),
-    androidNotificationChannelDescription: 'Music playback controls',
-  );
+
+  // Diagnostic build: never hide AudioService startup failures.
+  try {
+    await JustAudioBackground.init(
+      androidNotificationChannelId: 'com.playit.pro.channel.audio',
+      androidNotificationChannelName: 'PLAYit Pro Audio',
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: false,
+      notificationColor: const Color(0xFFFF4D6D),
+      androidNotificationChannelDescription: 'Music playback controls',
+    );
+    GlobalAudio.recordDiagnostic('AudioService init: SUCCESS');
+  } catch (e, st) {
+    GlobalAudio.recordDiagnostic('AudioService init: FAILED - $e');
+    GlobalAudio.recordDiagnostic(st.toString());
+  }
+
   if (Platform.isAndroid) {
     try {
-      await Permission.notification.request();
-    } catch (_) {
-      // Keep app startup working if notification permission cannot be requested.
+      final status = await Permission.notification.request();
+      GlobalAudio.recordDiagnostic('Notification permission: ${status.name}');
+    } catch (e) {
+      GlobalAudio.recordDiagnostic('Notification permission request error: $e');
     }
   }
   runApp(const PlayitApp());
@@ -148,8 +156,6 @@ class _HomeShellState extends State<HomeShell> {
   Set<String> _hiddenIds = {};
   Set<String> _favIds = {};
   Map<String, String> _songArts = {};
-  Map<String, int> _videoAddedDates = {};
-  Map<String, int> _audioAddedDates = {};
   int _sortBy = 1;
   bool _sortAsc = true;
   bool _loading = true;
@@ -220,18 +226,6 @@ class _HomeShellState extends State<HomeShell> {
       return !(title.contains('jojo') && title.contains('s04e14'));
     }).toList();
 
-    // DATE_ADDED is the time an item was first added to Android's media library.
-    Map<String, int> videoAddedDates = {};
-    Map<String, int> audioAddedDates = {};
-    if (Platform.isAndroid) {
-      try {
-        videoAddedDates = await PlayitEqualizerController.getMediaAddedDates(isVideo: true);
-        audioAddedDates = await PlayitEqualizerController.getMediaAddedDates(isVideo: false);
-      } catch (_) {
-        // Use AssetEntity's date as a safe fallback if MediaStore lookup fails.
-      }
-    }
-
     final nonEmptyVids = <AssetPathEntity>[];
     for (final f in vPaths) {
       if (!f.isAll && (await f.assetCountAsync) > 0) nonEmptyVids.add(f);
@@ -244,8 +238,6 @@ class _HomeShellState extends State<HomeShell> {
     setState(() {
       _videos = vids;
       _audios = auds;
-      _videoAddedDates = videoAddedDates;
-      _audioAddedDates = audioAddedDates;
       _vidFolders = nonEmptyVids;
       _audFolders = nonEmptyAuds;
       _permDenied = false;
@@ -274,12 +266,10 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _applySort() {
-    int cmp(AssetEntity a, AssetEntity b, Map<String, int> addedDates) {
+    int cmp(AssetEntity a, AssetEntity b) {
       int res = 0;
       if (_sortBy == 0) {
-        final aAdded = addedDates[a.id] ?? (a.createDateTime.millisecondsSinceEpoch ~/ 1000);
-        final bAdded = addedDates[b.id] ?? (b.createDateTime.millisecondsSinceEpoch ~/ 1000);
-        res = bAdded.compareTo(aAdded);
+        res = b.createDateTime.compareTo(a.createDateTime);
       } else if (_sortBy == 1) {
         res = _naturalCompare(a.title ?? '', b.title ?? '');
       } else if (_sortBy == 2) {
@@ -291,13 +281,12 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     setState(() {
-      _videos.sort((a, b) => cmp(a, b, _videoAddedDates));
-      _audios.sort((a, b) => cmp(a, b, _audioAddedDates));
+      _videos.sort(cmp);
+      _audios.sort(cmp);
       _vidFolders.sort((a, b) => _sortAsc ? _naturalCompare(a.name, b.name) : _naturalCompare(b.name, a.name));
       _audFolders.sort((a, b) => _sortAsc ? _naturalCompare(a.name, b.name) : _naturalCompare(b.name, a.name));
     });
   }
-
     Future<void> _setSongCover(String id) async {
     final xf = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (xf == null) return;
@@ -493,7 +482,11 @@ class _HomeShellState extends State<HomeShell> {
               style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold, fontSize: 23),
             ),
             actions: [
-              
+              IconButton(
+                tooltip: 'Music diagnostics',
+                icon: const Icon(Icons.bug_report_outlined, color: Colors.white70),
+                onPressed: _openMusicDiagnostics,
+              ),
               if (_navIndex != 2)
                 IconButton(icon: const Icon(Icons.search, color: Colors.white), onPressed: _openSearch),
               if (showSortBtn)
@@ -564,7 +557,80 @@ class _HomeShellState extends State<HomeShell> {
       ],
     );
   }
-    Widget _buildMediaTab(bool isVid) {
+
+  void _openMusicDiagnostics() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF171B14),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.62,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('Music Service Diagnostics',
+                        style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy diagnostics',
+                      icon: const Icon(Icons.copy_rounded, color: Colors.white70),
+                      onPressed: () {
+                        final report = GlobalAudio.diagnosticEntries.value.join('\n');
+                        Clipboard.setData(ClipboardData(text: report));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Diagnostics copied')),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                ValueListenableBuilder<String>(
+                  valueListenable: GlobalAudio.serviceStatus,
+                  builder: (_, status, __) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text('Service: $status', style: TextStyle(color: widget.accent)),
+                  ),
+                ),
+                const Divider(color: Colors.white24),
+                Expanded(
+                  child: ValueListenableBuilder<List<String>>(
+                    valueListenable: GlobalAudio.diagnosticEntries,
+                    builder: (_, entries, __) => entries.isEmpty
+                        ? const Center(child: Text('No diagnostic events yet', style: TextStyle(color: Colors.white54)))
+                        : ListView.builder(
+                            itemCount: entries.length,
+                            itemBuilder: (_, i) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: SelectableText(entries[i], style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                            ),
+                          ),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: GlobalAudio.clearDiagnostics,
+                    child: Text('Clear log', style: TextStyle(color: widget.accent)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMediaTab(bool isVid) {
     final sub = isVid ? _videoSubTab : _musicSubTab;
     final subCtrl = isVid ? _vidSubCtrl : _audSubCtrl;
     return Column(
@@ -1228,7 +1294,6 @@ class FolderItemsScreen extends StatefulWidget {
 
 class _FolderItemsScreenState extends State<FolderItemsScreen> {
   List<AssetEntity> _list = [];
-  Map<String, int> _mediaAddedDates = {};
   int _sortBy = 1;
   bool _sortAsc = true;
 
@@ -1242,19 +1307,7 @@ class _FolderItemsScreenState extends State<FolderItemsScreen> {
     final c = await widget.folder.assetCountAsync;
     if (c > 0) {
       final raw = await widget.folder.getAssetListRange(start: 0, end: c);
-      final visible = raw.where((e) => !widget.hiddenIds.contains(e.id)).toList();
-      Map<String, int> addedDates = {};
-      if (Platform.isAndroid && visible.isNotEmpty) {
-        try {
-          addedDates = await PlayitEqualizerController.getMediaAddedDates(isVideo: widget.isVid);
-        } catch (_) {
-          // Use AssetEntity's date as a safe fallback.
-        }
-      }
-      setState(() {
-        _list = visible;
-        _mediaAddedDates = addedDates;
-      });
+      setState(() => _list = raw.where((e) => !widget.hiddenIds.contains(e.id)).toList());
       _applySort();
     }
   }
@@ -1281,9 +1334,7 @@ class _FolderItemsScreenState extends State<FolderItemsScreen> {
     int cmp(AssetEntity a, AssetEntity b) {
       int res = 0;
       if (_sortBy == 0) {
-        final aAdded = _mediaAddedDates[a.id] ?? (a.createDateTime.millisecondsSinceEpoch ~/ 1000);
-        final bAdded = _mediaAddedDates[b.id] ?? (b.createDateTime.millisecondsSinceEpoch ~/ 1000);
-        res = bAdded.compareTo(aAdded);
+        res = b.createDateTime.compareTo(a.createDateTime);
       } else if (_sortBy == 1) {
         res = _naturalCompare(a.title ?? '', b.title ?? '');
       } else if (_sortBy == 2) {
