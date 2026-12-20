@@ -1959,7 +1959,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1A1E15),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (_) => Padding(
         padding: const EdgeInsets.all(20),
         child: Wrap(
@@ -1977,43 +1979,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
               },
             );
           }).toList(),
-        ),
-        const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            icon: const Icon(Icons.edit_outlined),
-            label: const Text('Custom minutes'),
-            onPressed: () {
-              final controller = TextEditingController();
-              showDialog<void>(
-                context: context,
-                builder: (dialogCtx) => AlertDialog(
-                  title: const Text('Set custom sleep timer'),
-                  content: TextField(
-                    controller: controller,
-                    autofocus: true,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Minutes (1–1440)'),
-                  ),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
-                    TextButton(
-                      onPressed: () {
-                        final mins = int.tryParse(controller.text.trim());
-                        if (mins == null || mins < 1 || mins > 1440) return;
-                        GlobalAudio.setSleepTimer(mins);
-                        Navigator.pop(dialogCtx);
-                        Navigator.pop(context);
-                        _showToast('Sleep Timer: $mins min');
-                      },
-                      child: const Text('Set'),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
         ),
       ),
     );
@@ -2485,23 +2450,71 @@ class _VinylAudioPlayerState extends State<VinylAudioPlayer> with TickerProvider
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1A1E15),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (_) => Padding(
         padding: const EdgeInsets.all(20),
-        child: Wrap(
-          spacing: 10,
-          children: [0, 15, 30, 45, 60].map((m) {
-            return ChoiceChip(
-              label: Text(m == 0 ? 'Off' : '$m min'),
-              selected: GlobalAudio.sleepMode == m,
-              selectedColor: widget.accent,
-              onSelected: (_) {
-                GlobalAudio.setSleepTimer(m);
-                Navigator.pop(context);
-                _showToast(m == 0 ? 'Sleep Timer Off' : 'Sleep Timer: $m min');
-              },
-            );
-          }).toList(),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 10,
+              children: [0, 15, 30, 45, 60].map((m) {
+                return ChoiceChip(
+                  label: Text(m == 0 ? 'Off' : '$m min'),
+                  selected: GlobalAudio.sleepMode == m,
+                  selectedColor: widget.accent,
+                  onSelected: (_) {
+                    GlobalAudio.setSleepTimer(m);
+                    Navigator.pop(context);
+                    _showToast(m == 0 ? 'Sleep Timer Off' : 'Sleep Timer: $m min');
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.edit_outlined),
+                label: const Text('Custom minutes'),
+                onPressed: () {
+                  final controller = TextEditingController();
+                  showDialog<void>(
+                    context: context,
+                    builder: (dialogCtx) => AlertDialog(
+                      title: const Text('Set custom sleep timer'),
+                      content: TextField(
+                        controller: controller,
+                        autofocus: true,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(labelText: 'Minutes (1–1440)'),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogCtx),
+                          child: const Text('Cancel'),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            final mins = int.tryParse(controller.text.trim());
+                            if (mins == null || mins < 1 || mins > 1440) return;
+                            GlobalAudio.setSleepTimer(mins);
+                            Navigator.pop(dialogCtx);
+                            Navigator.pop(context);
+                            _showToast('Sleep Timer: $mins min');
+                          },
+                          child: const Text('Set'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
