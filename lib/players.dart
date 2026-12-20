@@ -114,7 +114,14 @@ class PlayitEqualizerController {
       }
       await _fxChannel.invokeMethod('setBands', {'bands': bands});
       await _fxChannel.invokeMethod('setBassBoost', {'strength': bassBoost});
-      await _fxChannel.invokeMethod('setVirtualizer', {'strength': virtualizer});
+      // Virtualizer is optional and device-dependent. Its failure must not stop
+      // Equalizer, BassBoost, or Reverb from being synchronized.
+      try {
+        await _fxChannel.invokeMethod('setVirtualizer', {'strength': virtualizer});
+        unavailableNativeEffects.remove('virtualizer');
+      } on PlatformException {
+        unavailableNativeEffects.add('virtualizer');
+      }
       await _fxChannel.invokeMethod('setReverb', {'preset': reverbIndex});
       await _fxChannel.invokeMethod('setEnabled', {'enabled': enabled});
       lastNativeError = unavailableNativeEffects.isEmpty
@@ -422,14 +429,39 @@ class PlayitVideoEqualizerController {
       filters.add('aecho=0.8:0.88:$delay:${decay.toStringAsFixed(2)}');
     }
 
-    // MPV's lavfi audio-filter syntax accepts a comma-separated FFmpeg graph.
-    // Always replace the filter chain so turning options off removes old filters.
-    final value = filters.isEmpty ? '' : 'lavfi=[${filters.join(',')}]';
+    // Apply filters one at a time. A single unavailable FFmpeg filter must not
+    // take down the entire audio chain. If the final chain still fails, clear
+    // it explicitly so MPV can return to the original unfiltered audio.
+    final accepted = <String>[];
+    final rejected = <String>[];
     try {
-      await nativePlayer.setProperty('af', value);
-      lastApplyError = null;
+      await nativePlayer.setProperty('af', '');
+      for (final filter in filters) {
+        final candidate = [...accepted, filter];
+        final candidateValue = 'lavfi=[${candidate.join(',')}]';
+        try {
+          await nativePlayer.setProperty('af', candidateValue);
+          accepted.add(filter);
+        } catch (_) {
+          rejected.add(filter.split('=').first);
+        }
+      }
+      // Re-apply the final supported chain, or clear all filters when none work.
+      await nativePlayer.setProperty(
+        'af',
+        accepted.isEmpty ? '' : 'lavfi=[${accepted.join(',')}]',
+      );
+      lastApplyError = rejected.isEmpty
+          ? null
+          : 'Unsupported video audio filter(s): ${rejected.join(', ')}';
     } catch (e) {
-      lastApplyError = e.toString();
+      // Critical fallback: never leave a failed filter chain attached to playback.
+      try {
+        await nativePlayer.setProperty('af', '');
+        lastApplyError = 'Equalizer unavailable; original audio restored. $e';
+      } catch (clearError) {
+        lastApplyError = 'Audio filter failed and could not be cleared: $clearError';
+      }
     }
   }
 
@@ -1112,6 +1144,22 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _setControlsVisible(true);
   }
 
+  Future<void> _restoreOriginalVideoAudio() async {
+    try {
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        await platform.setProperty('af', '');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (mounted) await _player.play();
+      PlayitVideoEqualizerController.lastApplyError =
+          'Video EQ filter failed; original audio was restored.';
+    } catch (e) {
+      PlayitVideoEqualizerController.lastApplyError =
+          'Could not restore original video audio: $e';
+    }
+  }
+
   void _setControlsVisible(bool visible) {
     _hideTimer?.cancel();
     setState(() => _showControls = visible);
@@ -1159,7 +1207,14 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       if (mounted) setState(() {});
     }));
     _subsList.add(_player.stream.error.listen((err) {
-      if (mounted && err.isNotEmpty) {
+      if (!mounted || err.isEmpty) return;
+      final lower = err.toLowerCase();
+      if (lower.contains('audio filter') || lower.contains('filter initialized failed')) {
+        // MPV can stop the audio output when a lavfi filter fails at runtime.
+        // Detach the full filter chain and restart playback with the source audio.
+        _showToast('Video EQ failed — restoring original audio');
+        unawaited(_restoreOriginalVideoAudio());
+      } else {
         _showToast('Playback error: $err');
       }
     }));
@@ -2204,7 +2259,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
               ),
             if (_isLocked && _showControls)
               Positioned(
-                left: 12,
+                right: 12,
                 top: 0,
                 bottom: 0,
                 child: Center(
