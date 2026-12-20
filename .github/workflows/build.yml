@@ -38,20 +38,33 @@ jobs:
 
           source = gradle.read_text()
           if "androidx.media:media" not in source:
-              dependency = (
+              is_kts = gradle.name.endswith(".kts")
+              dependency_line = (
                   '    implementation("androidx.media:media:1.7.0")\n'
-                  if gradle.name.endswith(".kts")
+                  if is_kts
                   else "    implementation 'androidx.media:media:1.7.0'\n"
               )
-              marker = "dependencies {"
-              if marker not in source:
-                  raise SystemExit("ERROR: dependencies block not found in Android app Gradle file")
-              source = source.replace(marker, marker + "\n" + dependency, 1)
+              # Flutter templates may omit a dependencies block in app Gradle.
+              # Insert into an existing block when present; otherwise append a
+              # valid module-level block instead of failing the workflow.
+              import re
+              match = re.search(r'(?m)^\s*dependencies\s*\{', source)
+              if match:
+                  insert_at = match.end()
+                  source = source[:insert_at] + "\n" + dependency_line + source[insert_at:]
+              else:
+                  if not source.endswith("\n"):
+                      source += "\n"
+                  block = (
+                      "\ndependencies {\n" + dependency_line + "}\n"
+                  )
+                  source += block
               gradle.write_text(source)
 
-          if "androidx.media:media:1.7.0" not in gradle.read_text():
+          verified = gradle.read_text()
+          if "androidx.media:media:1.7.0" not in verified:
               raise SystemExit("ERROR: AndroidX Media dependency was not added")
-          print("SUCCESS: AndroidX Media dependency verified for AudioService.")
+          print(f"SUCCESS: AndroidX Media dependency verified in {gradle}.")
           PYMEDIA
 
           python3 - <<'PY'
