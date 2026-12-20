@@ -20,6 +20,10 @@ class PlayitEqualizerController {
   // Keep the native Android effects attached to the active audio session.
   // Recreating them on every slider movement can cause audible clicks/buzzing.
   static int _activeSessionId = 0;
+  // Keep the last native-channel error visible to the app's diagnostics instead
+  // of silently making every Android audio effect appear to work.
+  static String? lastNativeError;
+  static Set<String> unavailableNativeEffects = <String>{};
 
   static bool enabled = false;
   static String preset = 'Normal';
@@ -91,21 +95,36 @@ class PlayitEqualizerController {
   static Future<void> syncToNative({int? sessionId}) async {
     try {
       final targetSessionId = sessionId ?? 0;
-      // Only initialize/release Android AudioEffect objects when the audio
-      // session actually changes. Slider changes update the existing effects.
+      // Android AudioEffect instances must be attached to the active just_audio
+      // session. Recreate them only when that session changes.
       if (targetSessionId > 0 && targetSessionId != _activeSessionId) {
         await _fxChannel.invokeMethod('init', {'sessionId': targetSessionId});
         _activeSessionId = targetSessionId;
-      } else if (targetSessionId == 0 && _activeSessionId != 0) {
-        await _fxChannel.invokeMethod('init', {'sessionId': 0});
-        _activeSessionId = 0;
+        final status = await _fxChannel.invokeMapMethod<String, bool>('getAudioFxStatus');
+        if (status != null) {
+          unavailableNativeEffects = status.entries
+              .where((entry) => entry.value != true)
+              .map((entry) => entry.key)
+              .toSet();
+        }
+      }
+      if (targetSessionId <= 0) {
+        lastNativeError = 'Waiting for Android audio session';
+        return;
       }
       await _fxChannel.invokeMethod('setBands', {'bands': bands});
       await _fxChannel.invokeMethod('setBassBoost', {'strength': bassBoost});
       await _fxChannel.invokeMethod('setVirtualizer', {'strength': virtualizer});
       await _fxChannel.invokeMethod('setReverb', {'preset': reverbIndex});
       await _fxChannel.invokeMethod('setEnabled', {'enabled': enabled});
-    } catch (_) {}
+      lastNativeError = unavailableNativeEffects.isEmpty
+          ? null
+          : 'Not supported by Android: ${unavailableNativeEffects.join(', ')}';
+    } on PlatformException catch (e) {
+      lastNativeError = '${e.code}: ${e.message ?? 'Android audio effect error'}';
+    } catch (e) {
+      lastNativeError = e.toString();
+    }
   }
   
 
@@ -168,6 +187,15 @@ class PlayitEqualizerController {
                       ),
                     ],
                   ),
+                  if (lastNativeError != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        lastNativeError!,
+                        style: const TextStyle(color: Colors.orangeAccent, fontSize: 11),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   SizedBox(
                     height: 38,
@@ -338,6 +366,7 @@ class PlayitVideoEqualizerController {
   static double bassBoost = 0;
   static double virtualizer = 0;
   static int reverbIndex = 0;
+  static String? lastApplyError;
   static const List<String> reverbNames = ['None', 'Small Room', 'Medium Room', 'Large Room', 'Medium Hall', 'Large Hall', 'Plate'];
   static const List<int> frequencies = [60, 230, 910, 3600, 14000];
   static const List<String> labels = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'];
@@ -368,10 +397,12 @@ class PlayitVideoEqualizerController {
 
   static Future<void> apply(Player player) async {
     if (player.platform is! NativePlayer) return;
+    final nativePlayer = player.platform as NativePlayer;
     if (!enabled) {
-      await (player.platform as NativePlayer).setProperty('af', '');
+      await nativePlayer.setProperty('af', '');
       return;
     }
+
     final filters = <String>[];
     for (var i = 0; i < bands.length; i++) {
       final gain = bands[i].clamp(-12.0, 12.0).toDouble();
@@ -390,8 +421,16 @@ class PlayitVideoEqualizerController {
       final decay = (0.20 + reverbIndex * 0.08).clamp(0.0, 0.75).toDouble();
       filters.add('aecho=0.8:0.88:$delay:${decay.toStringAsFixed(2)}');
     }
+
+    // MPV's lavfi audio-filter syntax accepts a comma-separated FFmpeg graph.
+    // Always replace the filter chain so turning options off removes old filters.
     final value = filters.isEmpty ? '' : 'lavfi=[${filters.join(',')}]';
-    await (player.platform as NativePlayer).setProperty('af', value);
+    try {
+      await nativePlayer.setProperty('af', value);
+      lastApplyError = null;
+    } catch (e) {
+      lastApplyError = e.toString();
+    }
   }
 
 
@@ -448,6 +487,15 @@ class PlayitVideoEqualizerController {
                       ),
                     ],
                   ),
+                  if (lastApplyError != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'Video audio filter: ${lastApplyError!}',
+                        style: const TextStyle(color: Colors.orangeAccent, fontSize: 11),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   SizedBox(
                     height: 38,
@@ -2278,9 +2326,17 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                       icon: const Icon(Icons.aspect_ratio_rounded, color: Colors.white),
                       onPressed: () {
                         setState(() {
-                          _fit = _fit == BoxFit.contain ? BoxFit.cover : BoxFit.contain;
+                          if (_fit == BoxFit.contain) {
+                            _fit = BoxFit.cover;
+                          } else if (_fit == BoxFit.cover) {
+                            _fit = BoxFit.fill;
+                          } else {
+                            _fit = BoxFit.contain;
+                          }
                         });
-                        _showToast(_fit == BoxFit.cover ? 'Zoom Fill' : 'Fit Screen');
+                        _showToast(_fit == BoxFit.cover
+                            ? 'Zoom Fill'
+                            : (_fit == BoxFit.fill ? 'Stretch' : 'Fit Screen'));
                         _setControlsVisible(true);
                       },
                     ),
