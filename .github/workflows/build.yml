@@ -22,6 +22,38 @@ jobs:
           set -e
           flutter create . --platforms=android
 
+          # AudioService's Java service extends AndroidX MediaBrowserServiceCompat.
+          # Add its API explicitly to the app module so MainActivity can resolve
+          # the service superclass at Kotlin compile time.
+          python3 - <<'PYMEDIA'
+          from pathlib import Path
+
+          candidates = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+          gradle = next((p for p in candidates if p.is_file()), None)
+          if gradle is None:
+              raise SystemExit("ERROR: Android app Gradle file not found")
+
+          source = gradle.read_text()
+          if "androidx.media:media" not in source:
+              dependency = (
+                  '    implementation("androidx.media:media:1.7.0")\n'
+                  if gradle.name.endswith(".kts")
+                  else "    implementation 'androidx.media:media:1.7.0'\n"
+              )
+              marker = "dependencies {"
+              if marker not in source:
+                  raise SystemExit("ERROR: dependencies block not found in Android app Gradle file")
+              source = source.replace(marker, marker + "\n" + dependency, 1)
+              gradle.write_text(source)
+
+          if "androidx.media:media:1.7.0" not in gradle.read_text():
+              raise SystemExit("ERROR: AndroidX Media dependency was not added")
+          print("SUCCESS: AndroidX Media dependency verified for AudioService.")
+          PYMEDIA
+
           python3 - <<'PY'
           from pathlib import Path
           import re
