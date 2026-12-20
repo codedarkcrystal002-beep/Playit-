@@ -27,7 +27,9 @@ Future<void> main() async {
       androidNotificationChannelId: 'com.playit.pro.channel.audio',
       androidNotificationChannelName: 'PLAYit Pro Audio',
       androidNotificationChannelDescription: 'Music playback controls',
-      androidNotificationOngoing: true,
+      // Keep the notification available after pausing without setting the
+      // incompatible ongoing=true flag.
+      androidNotificationOngoing: false,
       androidStopForegroundOnPause: false,
       notificationColor: Color(0xFFFF4D6D),
     ),
@@ -1891,4 +1893,5 @@ class MediaSearchDelegate extends SearchDelegate {
   }
 }
         
+
 
