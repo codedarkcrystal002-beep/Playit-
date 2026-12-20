@@ -879,20 +879,21 @@ class PlayitAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler
     );
 
     _player.sequenceStateStream.listen((sequenceState) {
-      final items = sequenceState.sequence
+      final sequence = sequenceState?.sequence ?? [];
+      final items = sequence
           .map((source) => source.tag)
           .whereType<MediaItem>()
           .toList(growable: false);
       queue.add(items);
 
-      final currentTag = sequenceState.currentSource?.tag;
+      final currentTag = sequenceState?.currentSource?.tag;
       if (currentTag is MediaItem) {
         mediaItem.add(currentTag);
       }
     });
 
     _player.currentIndexStream.listen((index) {
-      final sequence = _player.sequence;
+      final sequence = _player.sequence ?? [];
       if (index != null && index >= 0 && index < sequence.length) {
         final tag = sequence[index].tag;
         if (tag is MediaItem) mediaItem.add(tag);
@@ -961,7 +962,8 @@ class PlayitAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler
 
   @override
   Future<void> skipToQueueItem(int index) async {
-    if (index >= 0 && index < _player.sequence.length) {
+    final sequence = _player.sequence ?? [];
+    if (index >= 0 && index < sequence.length) {
       await _player.seek(Duration.zero, index: index);
     }
   }
