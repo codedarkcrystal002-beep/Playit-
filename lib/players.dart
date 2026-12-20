@@ -459,6 +459,11 @@ class PlayitVideoEqualizerController {
       try {
         await nativePlayer.setProperty('af', '');
         lastApplyError = 'Equalizer unavailable; original audio restored. $e';
+        // Re-assert playback after MPV rejects an audio-filter graph.
+        if (player.state.playing) {
+          await player.pause();
+          await player.play();
+        }
       } catch (clearError) {
         lastApplyError = 'Audio filter failed and could not be cleared: $clearError';
       }
@@ -2239,13 +2244,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(14)),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(_gestureIcon, color: widget.accent),
-                    const SizedBox(width: 8),
-                    Text(_gestureText!, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  ],
+                child: Text(
+                  _gestureText!,
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
                 ),
               ),
             if (_toastMsg != null)
@@ -2257,7 +2258,26 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Text(_toastMsg!, style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold)),
                 ),
               ),
-            if (_isLocked && _showControls)
+            if (_isLocked && _showControls) ...[
+              Positioned(
+                left: 12,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Material(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(30),
+                    child: IconButton(
+                      tooltip: 'Unlock',
+                      icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
+                      onPressed: () {
+                        setState(() { _isLocked = false; _showControls = true; });
+                        _setControlsVisible(true);
+                      },
+                    ),
+                  ),
+                ),
+              ),
               Positioned(
                 right: 12,
                 top: 0,
@@ -2266,30 +2286,15 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Material(
                     color: Colors.black54,
                     borderRadius: BorderRadius.circular(30),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: 'Screen Capture',
-                          icon: const Icon(Icons.content_cut_rounded, color: Colors.white, size: 26),
-                          onPressed: _captureFrame,
-                        ),
-                        IconButton(
-                          tooltip: 'Unlock',
-                          icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
-                          onPressed: () {
-                            setState(() {
-                              _isLocked = false;
-                              _showControls = true;
-                            });
-                            _setControlsVisible(true);
-                          },
-                        ),
-                      ],
+                    child: IconButton(
+                      tooltip: 'Screen Capture',
+                      icon: const Icon(Icons.content_cut_rounded, color: Colors.white, size: 26),
+                      onPressed: _captureFrame,
                     ),
                   ),
                 ),
               ),
+            ],
             if (_showControls && !_isLocked) ...[
               Positioned(
                 top: 0,
