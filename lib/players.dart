@@ -2256,13 +2256,9 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(14)),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(_gestureIcon, color: widget.accent),
-                    const SizedBox(width: 8),
-                    Text(_gestureText!, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  ],
+                child: Text(
+                  _gestureText!,
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
                 ),
               ),
             if (_toastMsg != null)
