@@ -1,12 +1,14 @@
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:video_thumbnail/video_thumbnail.dart' as video_thumb;
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:palette_generator/palette_generator.dart';
@@ -735,6 +737,7 @@ class PrivacyVaultScreen extends StatefulWidget {
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
   static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
+  int _vaultTab = 0; // 0 = All, 1 = Videos, 2 = Music
 
   @override
   void initState() {
@@ -1003,56 +1006,85 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
             },
             child: const Icon(Icons.add),
           ),
-          body: _entries.isEmpty
-              ? const Center(child: Text('No private files yet. Tap + to hide videos or music.'))
-              : ListView.builder(
-                  itemCount: _entries.length,
-                  itemBuilder: (_, i) {
-                    final parts = _entries[i].split('|');
-                    final name = parts.length > 2 ? parts[2] : 'Private File';
-                    final isVid = parts.length > 3 && parts[3] == '1';
-                    return ListTile(
-                      leading: Icon(isVid ? Icons.lock : Icons.music_note, color: widget.accent),
-                      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.lock_open, color: Colors.white70),
-                        tooltip: 'Unhide',
-                        onPressed: () => _unhide(i),
+          body: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                child: Row(
+                  children: [
+                    for (final tab in const [(0, 'All'), (1, 'Videos'), (2, 'Music')])
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: ChoiceChip(
+                            label: Center(child: Text(tab.$2)),
+                            selected: _vaultTab == tab.$1,
+                            selectedColor: widget.accent.withValues(alpha: 0.25),
+                            onSelected: (_) => setState(() => _vaultTab = tab.$1),
+                          ),
+                        ),
                       ),
-                      onTap: () async {
-                        final privateFile = File(parts[0]);
-                        if (!await privateFile.exists()) {
-                          if (!mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Private media file not found')),
-                          );
-                          return;
-                        }
-                        if (isVid) {
-                          if (!mounted) return;
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => SwipeVideoPlayer(
-                                file: privateFile,
-                                title: name,
-                                accent: widget.accent,
-                              ),
-                            ),
-                          );
-                        } else {
-                          try {
-                            await GlobalAudio.playPrivateFile(privateFile, name);
-                          } catch (e) {
-                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Unable to play private audio: $e')),
-                            );
-                          }
-                        }
-                      },
-                    );
-                  },
+                  ],
                 ),
+              ),
+              Expanded(
+                child: Builder(builder: (_) {
+                  final visible = <int>[];
+                  for (var i = 0; i < _entries.length; i++) {
+                    final parts = _entries[i].split('|');
+                    final isVideo = parts.length > 3 && parts[3] == '1';
+                    if (_vaultTab == 0 || (_vaultTab == 1 && isVideo) || (_vaultTab == 2 && !isVideo)) visible.add(i);
+                  }
+                  if (visible.isEmpty) {
+                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 1 ? 'No private videos' : _vaultTab == 2 ? 'No private music' : 'No private files')));
+                  }
+                  return GestureDetector(
+                    onHorizontalDragEnd: (details) {
+                      final velocity = details.primaryVelocity ?? 0;
+                      if (velocity.abs() < 120) return;
+                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 2).toInt());
+                    },
+                    child: ListView.builder(
+                      itemCount: visible.length,
+                      itemBuilder: (_, row) {
+                        final i = visible[row];
+                        final parts = _entries[i].split('|');
+                        final name = parts.length > 2 ? parts[2] : 'Private File';
+                        final isVid = parts.length > 3 && parts[3] == '1';
+                        return ListTile(
+                          leading: isVid
+                              ? FutureBuilder<Uint8List?>(
+                                  future: video_thumb.VideoThumbnail.thumbnailData(video: parts[0], imageFormat: video_thumb.ImageFormat.JPEG, maxWidth: 120, quality: 55),
+                                  builder: (_, snap) => snap.data == null
+                                      ? Container(width: 64, height: 44, decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(6)), child: Icon(Icons.lock, color: widget.accent))
+                                      : ClipRRect(borderRadius: BorderRadius.circular(6), child: Image.memory(snap.data!, width: 64, height: 44, fit: BoxFit.cover)),
+                                )
+                              : Icon(Icons.music_note, color: widget.accent, size: 30),
+                          title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          trailing: IconButton(icon: const Icon(Icons.lock_open, color: Colors.white70), tooltip: 'Unhide', onPressed: () => _unhide(i)),
+                          onTap: () async {
+                            final privateFile = File(parts[0]);
+                            if (!await privateFile.exists()) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Private media file not found')));
+                              return;
+                            }
+                            if (isVid) {
+                              if (!mounted) return;
+                              Navigator.push(context, MaterialPageRoute(builder: (_) => SwipeVideoPlayer(file: privateFile, title: name, accent: widget.accent)));
+                            } else {
+                              try { await GlobalAudio.playPrivateFile(privateFile, name); }
+                              catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Unable to play private audio: $e'))); }
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  );
+                }),
+              ),
+            ],
+          ),
         ),
       ),
     );
