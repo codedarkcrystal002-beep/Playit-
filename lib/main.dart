@@ -157,60 +157,6 @@ class _HomeShellState extends State<HomeShell> {
   bool _loading = true;
   bool _permDenied = false;
 
-  Future<void> _showMusicNotificationDiagnostic() async {
-    const channel = MethodChannel('com.playit.pro/audio_fx');
-    Map<dynamic, dynamic> native = {};
-    String nativeError = '';
-    try {
-      final result = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getMediaNotificationDiagnostics',
-      );
-      native = result ?? {};
-    } on PlatformException catch (e) {
-      nativeError = '${e.code}: ${e.message ?? 'Unknown Android error'}';
-    } on MissingPluginException {
-      nativeError = 'Android diagnostic method missing. Rebuild the latest APK.';
-    } catch (e) {
-      nativeError = e.toString();
-    }
-
-    final player = GlobalAudio.player;
-    final lines = <String>[
-      'Android version: ${native['androidVersion'] ?? 'Unknown'}',
-      'App notifications enabled: ${native['notificationsEnabled'] ?? 'Unknown'}',
-      'POST_NOTIFICATIONS granted: ${native['postNotificationsGranted'] ?? 'Unknown'}',
-      'Channel ID: ${native['channelId'] ?? 'Unknown'}',
-      'Channel found: ${native['channelFound'] ?? 'Unknown'}',
-      'Channel importance: ${native['channelImportance'] ?? 'Unknown'}',
-      'AudioService declared: ${native['audioServiceDeclared'] ?? 'Unknown'}',
-      'AudioService enabled: ${native['audioServiceEnabled'] ?? 'Unknown'}',
-      'AudioService instance running: ${native['audioServiceInstanceExists'] ?? 'Unknown'}',
-      'AudioService playing: ${native['audioServicePlaying'] ?? 'Unknown'}',
-      'AudioService processing state: ${native['audioServiceProcessingState'] ?? 'Unknown'}',
-      'Notification created by AudioService: ${native['notificationCreated'] ?? 'Unknown'}',
-      'Music playing: ${player.playing}',
-      'Player state: ${player.processingState.name}',
-      'Current track: ${GlobalAudio.currentTitle.value ?? 'None'}',
-    ];
-    if (nativeError.isNotEmpty) lines.add('Diagnostic error: $nativeError');
-
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF171B18),
-        title: const Text('Music Notification Diagnostic'),
-        content: SingleChildScrollView(child: SelectableText(lines.join('\n'))),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text('CLOSE', style: TextStyle(color: widget.accent)),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   void initState() {
     super.initState();
@@ -1069,11 +1015,6 @@ class _HomeShellState extends State<HomeShell> {
                 IconButton(
                   icon: const Icon(Icons.skip_next, color: Colors.white, size: 26),
                   onPressed: GlobalAudio.isPrivateTrack.value ? null : GlobalAudio.next,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.bug_report_outlined, color: Colors.white70, size: 20),
-                  tooltip: 'Music notification diagnostic',
-                  onPressed: _showMusicNotificationDiagnostic,
                 ),
                 IconButton(
                   icon: const Icon(Icons.close, color: Colors.white70, size: 22),
