@@ -303,6 +303,11 @@ jobs:
                                       if (sessionId > 0) createEffects(sessionId)
                                       result.success(true)
                                   }}
+                                  "release" -> {{
+                                      setEffectsEnabled(false)
+                                      releaseEffects()
+                                      result.success(true)
+                                  }}
                                   "getAudioFxStatus" -> {{
                                       result.success(mapOf(
                                           "equalizer" to (equalizer != null),
