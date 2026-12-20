@@ -9,6 +9,7 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:palette_generator/palette_generator.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
@@ -21,9 +22,22 @@ import 'me_screens.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
+  final startupPrefs = await SharedPreferences.getInstance();
+  var notificationColor = Color(startupPrefs.getInt('accent') ?? 0xFF00E676);
+  final startupWallpaper = startupPrefs.getString('wall');
+  if (startupWallpaper != null && await File(startupWallpaper).exists()) {
+    try {
+      final palette = await PaletteGenerator.fromImageProvider(
+        ResizeImage(FileImage(File(startupWallpaper)), width: 96),
+        maximumColorCount: 8,
+      );
+      notificationColor = palette.dominantColor?.color ??
+          palette.vibrantColor?.color ?? notificationColor;
+    } catch (_) {}
+  }
   await AudioService.init(
     builder: () => PlayitAudioHandler(),
-    config: const AudioServiceConfig(
+    config: AudioServiceConfig(
       androidNotificationChannelId: 'com.playit.pro.channel.audio',
       androidNotificationChannelName: 'PLAYit Pro Audio',
       androidNotificationChannelDescription: 'Music playback controls',
@@ -31,7 +45,7 @@ Future<void> main() async {
       // incompatible ongoing=true flag.
       androidNotificationOngoing: false,
       androidStopForegroundOnPause: false,
-      notificationColor: Color(0xFFFF4D6D),
+      notificationColor: notificationColor,
     ),
   );
   if (Platform.isAndroid) {
@@ -213,14 +227,6 @@ class _HomeShellState extends State<HomeShell> {
 
     vids = vids.where((e) => !_hiddenIds.contains(e.id)).toList();
     auds = auds.where((e) => !_hiddenIds.contains(e.id)).toList();
-
-    // TEMPORARY DIAGNOSTIC: exclude the known HEVC test asset from the app's
-    // video list while leaving the original file untouched in the phone gallery.
-    // This lets us test whether this specific MediaStore asset triggers the issue.
-    vids = vids.where((e) {
-      final title = (e.title ?? '').toLowerCase();
-      return !(title.contains('jojo') && title.contains('s04e14'));
-    }).toList();
 
     final nonEmptyVids = <AssetPathEntity>[];
     for (final f in vPaths) {
