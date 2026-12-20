@@ -338,16 +338,19 @@ jobs:
           python3 - <<'PYTHUMB'
           from pathlib import Path
           import json
-          import os
+          import re
           from urllib.parse import urlparse, unquote
 
-          # Resolve the plugin from Flutter's package_config.json instead of
-          # assuming a particular PUB_CACHE directory or package version.
           package_config = Path(".dart_tool/package_config.json")
           if not package_config.is_file():
               raise SystemExit("ERROR: Flutter package_config.json was not generated")
+
           config = json.loads(package_config.read_text())
-          entry = next((p for p in config.get("packages", []) if p.get("name") == "video_thumbnail"), None)
+          entry = next(
+              (item for item in config.get("packages", [])
+               if item.get("name") == "video_thumbnail"),
+              None
+          )
           if entry is None:
               raise SystemExit("ERROR: video_thumbnail is missing from Flutter package resolution")
 
@@ -357,39 +360,50 @@ jobs:
               package_root = Path(unquote(parsed.path))
           else:
               package_root = (package_config.parent / unquote(root_uri)).resolve()
-          plugin_gradle = package_root / "android" / "build.gradle"
-          if not plugin_gradle.is_file():
-              # Some plugin releases use Kotlin Gradle scripts.
-              plugin_gradle = package_root / "android" / "build.gradle.kts"
-          if not plugin_gradle.is_file():
-              raise SystemExit(f"ERROR: video_thumbnail Android Gradle file not found under {package_root}")
 
-                    # Fix AndroidX compileSdk requirement
-          import re
+          android_dir = package_root / "android"
+          gradle_candidates = [
+              android_dir / "build.gradle",
+              android_dir / "build.gradle.kts",
+          ]
+          plugin_gradle = next(
+              (candidate for candidate in gradle_candidates if candidate.is_file()),
+              None,
+          )
+          if plugin_gradle is None:
+              raise SystemExit(f"ERROR: video_thumbnail Android Gradle file not found under {android_dir}")
 
+          # Read before changing anything: plugin_text is always defined here.
+          plugin_text = plugin_gradle.read_text()
+          original_text = plugin_text
+
+          # Replace the retired repository declaration.
+          plugin_text = plugin_text.replace("jcenter()", "mavenCentral()")
+
+          # Raise this plugin's compile SDK to 35 without changing targetSdk/minSdk.
           plugin_text = re.sub(
-              r'(?m)(compileSdkVersion\s+)\d+',
+              r'(?m)(\bcompileSdkVersion\s+)(\d+)',
               r'\g<1>35',
-              plugin_text
+              plugin_text,
           )
           plugin_text = re.sub(
-              r'(?m)(compileSdk\s*=\s*)\d+',
+              r'(?m)(\bcompileSdk\s*=\s*)(\d+)',
               r'\g<1>35',
-              plugin_text
+              plugin_text,
           )
           plugin_text = re.sub(
-              r'(?m)(compileSdk\s+)\d+',
+              r'(?m)(\bcompileSdk\s+)(\d+)',
               r'\g<1>35',
-              plugin_text
+              plugin_text,
           )
 
-          plugin_gradle.write_text(plugin_text)
-          if "jcenter()" in plugin_text:
-              plugin_text = plugin_text.replace("jcenter()", "mavenCentral()")
+          if plugin_text != original_text:
               plugin_gradle.write_text(plugin_text)
-          if "jcenter()" in plugin_gradle.read_text():
-              raise SystemExit("ERROR: Could not patch retired jcenter() repository in video_thumbnail")
-          print(f"Verified video_thumbnail Android Gradle file: {plugin_gradle}")
+
+          verified_text = plugin_gradle.read_text()
+          if "jcenter()" in verified_text:
+              raise SystemExit("ERROR: Could not replace jcenter() in video_thumbnail")
+          print(f"Patched and verified video_thumbnail Gradle file: {plugin_gradle}")
           PYTHUMB
 
           dart run flutter_launcher_icons
