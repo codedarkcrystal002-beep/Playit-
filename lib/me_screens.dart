@@ -232,7 +232,7 @@ class RecycleBinScreen extends StatefulWidget {
 }
 
 class _RecycleBinScreenState extends State<RecycleBinScreen> {
-  List<String> _items = []; // format: "path|origDir|name|isVid"
+  List<String> _items = []; // current: assetId|title|path|v/a|timestamp; legacy entries also supported
 
   @override
   void initState() {
@@ -247,22 +247,34 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
 
   Future<void> _restore(int idx) async {
     final parts = _items[idx].split('|');
-    if (parts.length < 4) return;
-    final binFile = File(parts[0]);
-    final destPath = '${parts[1]}/${parts[2]}';
-    try {
-      if (await binFile.exists()) {
-        await binFile.copy(destPath);
-        await binFile.delete();
-        await PhotoManager.editor.saveVideo(File(destPath), title: parts[2]);
-      }
-    } catch (_) {}
     final p = await SharedPreferences.getInstance();
+    try {
+      if (parts.length >= 5) {
+        // The source asset was hidden, not moved; restoring means removing its hidden ID.
+        final hidden = p.getStringList('hidden_ids') ?? <String>[];
+        hidden.remove(parts[0]);
+        await p.setStringList('hidden_ids', hidden);
+      } else if (parts.length >= 4) {
+        // Backward compatibility for legacy copied-to-bin entries.
+        final binFile = File(parts[0]);
+        final destPath = '${parts[1]}/${parts[2]}';
+        if (await binFile.exists()) {
+          await binFile.copy(destPath);
+          await binFile.delete();
+          await const MethodChannel('com.playit.pro/audio_fx').invokeMethod<String>(
+            'scanMedia', {'path': destPath},
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e')));
+      return;
+    }
     _items.removeAt(idx);
     await p.setStringList('recycle_bin', _items);
     widget.onRefreshMain();
-    setState(() {});
     if (mounted) {
+      setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: const Text('Restored successfully'), backgroundColor: widget.accent),
       );
@@ -272,13 +284,26 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
   Future<void> _deletePerm(int idx) async {
     final parts = _items[idx].split('|');
     try {
-      final f = File(parts[0]);
-      if (await f.exists()) await f.delete();
-    } catch (_) {}
+      if (parts.length >= 5) {
+        // Permanently delete the original MediaStore asset, not just its app-list entry.
+        await PhotoManager.editor.deleteWithIds([parts[0]]);
+        final p = await SharedPreferences.getInstance();
+        final hidden = p.getStringList('hidden_ids') ?? <String>[];
+        hidden.remove(parts[0]);
+        await p.setStringList('hidden_ids', hidden);
+      } else if (parts.isNotEmpty) {
+        final f = File(parts[0]);
+        if (await f.exists()) await f.delete();
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+      return;
+    }
     final p = await SharedPreferences.getInstance();
     _items.removeAt(idx);
     await p.setStringList('recycle_bin', _items);
-    setState(() {});
+    if (mounted) setState(() {});
+    widget.onRefreshMain();
   }
 
   @override
@@ -313,8 +338,9 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
                   itemCount: _items.length,
                   itemBuilder: (_, i) {
                     final parts = _items[i].split('|');
-                    final name = parts.length > 2 ? parts[2] : 'Deleted File';
-                    final isVid = parts.length > 3 && parts[3] == '1';
+                    final current = parts.length >= 5;
+                    final name = current ? parts[1] : (parts.length > 2 ? parts[2] : 'Deleted File');
+                    final isVid = current ? parts[3] == 'v' : (parts.length > 3 && parts[3] == '1');
                     return ListTile(
                       leading: Icon(isVid ? Icons.video_file : Icons.audio_file, color: widget.accent),
                       title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
