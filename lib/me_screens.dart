@@ -749,7 +749,7 @@ class PrivacyVaultScreen extends StatefulWidget {
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
   static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
-  int _vaultTab = 0; // 0 = All, 1 = Videos, 2 = Music
+  int _vaultTab = 0; // 0 = Videos, 1 = Music
 
   @override
   void initState() {
@@ -953,7 +953,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
     final visible = _entries.where((entry) {
       final parts = entry.split('|');
       final isVideo = parts.length > 3 && parts[3] == '1';
-      return _vaultTab == 0 || (_vaultTab == 1 && isVideo) || (_vaultTab == 2 && !isVideo);
+      return (_vaultTab == 0 && isVideo) || (_vaultTab == 1 && !isVideo);
     }).toList();
     setState(() {
       if (_selectedEntries.length == visible.length && visible.every(_selectedEntries.contains)) {
@@ -966,9 +966,9 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
     });
   }
 
-  Future<void> _unhide(int idx) async {
-    final parts = _entries[idx].split('|');
-    if (parts.length < 4) return;
+  Future<String?> _restoreVaultEntry(String entry) async {
+    final parts = entry.split('|');
+    if (parts.length < 4) return 'Invalid private file record';
     final vFile = File(parts[0]);
     final originalDir = Directory(parts[1]);
     final dest = File('${parts[1]}/${parts[2]}');
@@ -982,19 +982,30 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
       if (!await dest.exists() || await dest.length() != await vFile.length()) {
         throw Exception('Restored file could not be verified');
       }
-      // Re-index both audio and video in Android MediaStore before removing the vault copy.
       await _mediaChannel.invokeMethod<String>('scanMedia', {'path': dest.path});
       await vFile.delete();
     } catch (e) {
-      if (copiedForRestore && await dest.exists() && await vFile.exists()) await dest.delete();
+      if (copiedForRestore && await dest.exists() && await vFile.exists()) {
+        await dest.delete();
+      }
+      return e.toString();
+    }
+    final prefs = await SharedPreferences.getInstance();
+    _entries.remove(entry);
+    _privateThumbs.remove(parts[0]);
+    await prefs.setStringList('vault_v2', _entries);
+    return null;
+  }
+
+  Future<void> _unhide(int idx) async {
+    if (idx < 0 || idx >= _entries.length) return;
+    final error = await _restoreVaultEntry(_entries[idx]);
+    if (error != null) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not restore file: $e')),
+        SnackBar(content: Text('Could not restore file: $error')),
       );
       return;
     }
-    final p = await SharedPreferences.getInstance();
-    _entries.removeAt(idx);
-    await p.setStringList('vault_v2', _entries);
     widget.onRefreshMain();
     if (mounted) {
       setState(() {});
@@ -1002,6 +1013,35 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
         const SnackBar(content: Text('Restored to internal storage')),
       );
     }
+  }
+
+  Future<void> _restoreSelectedToInternalStorage() async {
+    if (_selectedEntries.isEmpty) return;
+    final chosen = _selectedEntries.toList();
+    var restored = 0;
+    final failures = <String>[];
+    for (final entry in chosen) {
+      final parts = entry.split('|');
+      final name = parts.length > 2 ? parts[2] : 'Private file';
+      final error = await _restoreVaultEntry(entry);
+      if (error == null) {
+        restored++;
+      } else {
+        failures.add('$name: $error');
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _selectedEntries.clear();
+      _selectionMode = false;
+    });
+    if (restored > 0) widget.onRefreshMain();
+    final message = failures.isEmpty
+        ? '$restored file(s) restored to internal storage'
+        : '$restored restored, ${failures.length} failed. ${failures.first}';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 5)),
+    );
   }
 
   Widget _buildPrivateAudioBar() {
@@ -1081,6 +1121,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                   if (action == 'select_all') { await _selectAllVisible(); return; }
                   if (action == 'multi') { setState(() => _selectionMode = !_selectionMode); return; }
                   if (action == 'recycle') { await _moveSelectedToRecycleBin(); return; }
+                  if (action == 'restore') { await _restoreSelectedToInternalStorage(); return; }
                   final t = int.tryParse(action);
                   if (t == null) return;
                   final prefs = await SharedPreferences.getInstance();
@@ -1093,6 +1134,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                   PopupMenuItem(value: 'multi', child: Text(_selectionMode ? 'Exit Multi Select' : 'Multi Select')),
                   const PopupMenuItem(value: 'select_all', child: Text('Select All')),
                   PopupMenuItem(value: 'recycle', enabled: _selectedEntries.isNotEmpty, child: Text('Move selected to Recycle Bin')),
+                  PopupMenuItem(value: 'restore', enabled: _selectedEntries.isNotEmpty, child: Text('Restore selected to Internal Storage')),
                   const PopupMenuDivider(),
                   const PopupMenuItem(value: '0', child: Text('Use 4-Digit PIN')),
                   const PopupMenuItem(value: '1', child: Text('Use Pattern Lock')),
@@ -1143,7 +1185,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                 child: Row(
                   children: [
-                    for (final tab in const [(0, 'All'), (1, 'Videos'), (2, 'Music')])
+                    for (final tab in const [(0, 'Videos'), (1, 'Music')])
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1164,16 +1206,16 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                   for (var i = 0; i < _entries.length; i++) {
                     final parts = _entries[i].split('|');
                     final isVideo = parts.length > 3 && parts[3] == '1';
-                    if (_vaultTab == 0 || (_vaultTab == 1 && isVideo) || (_vaultTab == 2 && !isVideo)) visible.add(i);
+                    if ((_vaultTab == 0 && isVideo) || (_vaultTab == 1 && !isVideo)) visible.add(i);
                   }
                   if (visible.isEmpty) {
-                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 1 ? 'No private videos' : _vaultTab == 2 ? 'No private music' : 'No private files')));
+                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 0 ? 'No private videos' : 'No private music')));
                   }
                   return GestureDetector(
                     onHorizontalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
                       if (velocity.abs() < 120) return;
-                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 2).toInt());
+                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 1).toInt());
                     },
                     child: ListView.builder(
                       itemCount: visible.length,
@@ -1285,13 +1327,24 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
       final extracted = pg.colors.toList();
       if (extracted.isNotEmpty && mounted) {
         setState(() {
-          _palette = [
-            ...extracted,
-            const Color(0xFF00E676),
-            const Color(0xFF2979FF),
-            const Color(0xFFFF1744),
-            const Color(0xFFFFFFFF),
-          ].take(10).toList();
+          const defaults = <Color>[
+            Color(0xFF00E676),
+            Color(0xFF2979FF),
+            Color(0xFFFF1744),
+            Color(0xFFFF9100),
+            Color(0xFFD500F9),
+            Color(0xFF00E5FF),
+            Color(0xFFFFEA00),
+            Color(0xFFFFFFFF),
+            Color(0xFF90A4AE),
+          ];
+          final combined = <Color>[];
+          for (final color in [...extracted, ...defaults]) {
+            if (!combined.any((existing) => existing.value == color.value)) {
+              combined.add(color);
+            }
+          }
+          _palette = combined;
         });
       }
     } catch (_) {}
