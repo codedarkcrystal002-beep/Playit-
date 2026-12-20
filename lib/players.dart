@@ -114,19 +114,13 @@ class PlayitEqualizerController {
       }
       await _fxChannel.invokeMethod('setBands', {'bands': bands});
       await _fxChannel.invokeMethod('setBassBoost', {'strength': bassBoost});
-      // Virtualizer is optional and device-dependent. Skip it when Android
-      // reports that the effect is absent, and never let an optional-effect
-      // channel failure interrupt the main EQ / Bass Boost / Reverb path.
-      if (!unavailableNativeEffects.contains('virtualizer')) {
-        try {
-          final supported = await _fxChannel.invokeMethod<bool>(
-            'setVirtualizer', {'strength': virtualizer},
-          );
-          if (supported == false) unavailableNativeEffects.add('virtualizer');
-          else unavailableNativeEffects.remove('virtualizer');
-        } catch (_) {
-          unavailableNativeEffects.add('virtualizer');
-        }
+      // Virtualizer is optional and device-dependent. Its failure must not stop
+      // Equalizer, BassBoost, or Reverb from being synchronized.
+      try {
+        await _fxChannel.invokeMethod('setVirtualizer', {'strength': virtualizer});
+        unavailableNativeEffects.remove('virtualizer');
+      } on PlatformException {
+        unavailableNativeEffects.add('virtualizer');
       }
       await _fxChannel.invokeMethod('setReverb', {'preset': reverbIndex});
       await _fxChannel.invokeMethod('setEnabled', {'enabled': enabled});
@@ -2263,7 +2257,31 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Text(_toastMsg!, style: TextStyle(color: widget.accent, fontWeight: FontWeight.bold)),
                 ),
               ),
-            if (_isLocked && _showControls)
+            if (_isLocked && _showControls) ...[
+              // Keep Unlock on the left and Screen Capture on the right,
+              // matching the normal video-control layout.
+              Positioned(
+                left: 12,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Material(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(30),
+                    child: IconButton(
+                      tooltip: 'Unlock',
+                      icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
+                      onPressed: () {
+                        setState(() {
+                          _isLocked = false;
+                          _showControls = true;
+                        });
+                        _setControlsVisible(true);
+                      },
+                    ),
+                  ),
+                ),
+              ),
               Positioned(
                 right: 12,
                 top: 0,
@@ -2272,30 +2290,15 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Material(
                     color: Colors.black54,
                     borderRadius: BorderRadius.circular(30),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: 'Screen Capture',
-                          icon: const Icon(Icons.content_cut_rounded, color: Colors.white, size: 26),
-                          onPressed: _captureFrame,
-                        ),
-                        IconButton(
-                          tooltip: 'Unlock',
-                          icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
-                          onPressed: () {
-                            setState(() {
-                              _isLocked = false;
-                              _showControls = true;
-                            });
-                            _setControlsVisible(true);
-                          },
-                        ),
-                      ],
+                    child: IconButton(
+                      tooltip: 'Screen Capture',
+                      icon: const Icon(Icons.content_cut_rounded, color: Colors.white, size: 26),
+                      onPressed: _captureFrame,
                     ),
                   ),
                 ),
               ),
+            ],
             if (_showControls && !_isLocked) ...[
               Positioned(
                 top: 0,
