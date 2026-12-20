@@ -364,7 +364,26 @@ jobs:
           if not plugin_gradle.is_file():
               raise SystemExit(f"ERROR: video_thumbnail Android Gradle file not found under {package_root}")
 
-          plugin_text = plugin_gradle.read_text()
+                    # Fix AndroidX compileSdk requirement
+          import re
+
+          plugin_text = re.sub(
+              r'(?m)(compileSdkVersion\s+)\d+',
+              r'\g<1>35',
+              plugin_text
+          )
+          plugin_text = re.sub(
+              r'(?m)(compileSdk\s*=\s*)\d+',
+              r'\g<1>35',
+              plugin_text
+          )
+          plugin_text = re.sub(
+              r'(?m)(compileSdk\s+)\d+',
+              r'\g<1>35',
+              plugin_text
+          )
+
+          plugin_gradle.write_text(plugin_text)
           if "jcenter()" in plugin_text:
               plugin_text = plugin_text.replace("jcenter()", "mavenCentral()")
               plugin_gradle.write_text(plugin_text)
