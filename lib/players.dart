@@ -92,6 +92,20 @@ class PlayitEqualizerController {
     preset = name;
     await saveAndApply(audioSessionId: audioSessionId);
   }
+  // Release Android AudioEffect objects after the OFF transition. This avoids
+  // leaving a disabled effect attached to the audio session and allows a clean
+  // reinitialization the next time the Equalizer is switched ON.
+  static Future<void> releaseNativeEffects() async {
+    try {
+      await _fxChannel.invokeMethod('release');
+      _activeSessionId = 0;
+    } on PlatformException catch (e) {
+      lastNativeError = '${e.code}: ${e.message ?? 'Could not release Android audio effects'}';
+    } catch (e) {
+      lastNativeError = e.toString();
+    }
+  }
+
   static Future<void> syncToNative({int? sessionId}) async {
     try {
       final targetSessionId = sessionId ?? 0;
@@ -187,6 +201,9 @@ class PlayitEqualizerController {
                           }
                           setModal(() => enabled = v);
                           await saveAndApply(audioSessionId: audioSessionId);
+                          if (!v) {
+                            await releaseNativeEffects();
+                          }
                           if (resumeAfterDisable) {
                             await GlobalAudio.player.play();
                           }
