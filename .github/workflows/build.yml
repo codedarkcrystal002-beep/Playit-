@@ -348,8 +348,17 @@ jobs:
                                   }}
                                   "setVirtualizer" -> {{
                                       val strength = call.argument<Number>("strength")?.toDouble() ?: 0.0
-                                      virtualizer?.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
-                                      result.success(true)
+                                      val effect = virtualizer
+                                      if (effect == null) {{
+                                          result.error("VIRTUALIZER_UNAVAILABLE", "Android device did not provide a Virtualizer effect", null)
+                                      }} else {{
+                                          if (!effect.strengthSupported) {{
+                                              result.error("VIRTUALIZER_UNSUPPORTED", "Android Virtualizer strength control is not supported", null)
+                                          }} else {{
+                                              effect.setStrength((strength.coerceIn(0.0, 1.0) * 1000).toInt().toShort())
+                                              result.success(true)
+                                          }}
+                                      }}
                                   }}
                                   "setReverb" -> {{
                                       val preset = call.argument<Int>("preset") ?: 0
