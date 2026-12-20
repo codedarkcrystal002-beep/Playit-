@@ -251,7 +251,15 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
     final parts = _items[idx].split('|');
     final p = await SharedPreferences.getInstance();
     try {
-      if (parts.length >= 5) {
+      if (parts.isNotEmpty && parts[0] == 'vault' && parts.length >= 6) {
+        final privatePath = parts[1];
+        final privateFile = File(privatePath);
+        if (!await privateFile.exists()) throw Exception('Recycled private file not found');
+        final vaultEntries = List<String>.from(p.getStringList('vault_v2') ?? <String>[]);
+        final restoredEntry = '$privatePath|${parts[2]}|${parts[3]}|${parts[4]}';
+        if (!vaultEntries.contains(restoredEntry)) vaultEntries.add(restoredEntry);
+        await p.setStringList('vault_v2', vaultEntries);
+      } else if (parts.length >= 5) {
         // The source asset was hidden, not moved; restoring means removing its hidden ID.
         final hidden = p.getStringList('hidden_ids') ?? <String>[];
         hidden.remove(parts[0]);
@@ -286,7 +294,10 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
   Future<void> _deletePerm(int idx) async {
     final parts = _items[idx].split('|');
     try {
-      if (parts.length >= 5) {
+      if (parts.isNotEmpty && parts[0] == 'vault' && parts.length >= 6) {
+        final privateFile = File(parts[1]);
+        if (await privateFile.exists()) await privateFile.delete();
+      } else if (parts.length >= 5) {
         // Permanently delete the original MediaStore asset, not just its app-list entry.
         await PhotoManager.editor.deleteWithIds([parts[0]]);
         final p = await SharedPreferences.getInstance();
@@ -340,9 +351,10 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
                   itemCount: _items.length,
                   itemBuilder: (_, i) {
                     final parts = _items[i].split('|');
-                    final current = parts.length >= 5;
-                    final name = current ? parts[1] : (parts.length > 2 ? parts[2] : 'Deleted File');
-                    final isVid = current ? parts[3] == 'v' : (parts.length > 3 && parts[3] == '1');
+                    final isVault = parts.isNotEmpty && parts[0] == 'vault' && parts.length >= 6;
+                    final current = parts.length >= 5 && !isVault;
+                    final name = isVault ? parts[3] : current ? parts[1] : (parts.length > 2 ? parts[2] : 'Deleted File');
+                    final isVid = isVault ? parts[4] == '1' : current ? parts[3] == 'v' : (parts.length > 3 && parts[3] == '1');
                     return ListTile(
                       leading: Icon(isVid ? Icons.video_file : Icons.audio_file, color: widget.accent),
                       title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -737,7 +749,7 @@ class PrivacyVaultScreen extends StatefulWidget {
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
   static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
-  int _vaultTab = 0; // 0 = Videos, 1 = Music
+  int _vaultTab = 0; // 0 = All, 1 = Videos, 2 = Music
 
   @override
   void initState() {
@@ -750,92 +762,208 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
     setState(() => _entries = p.getStringList('vault_v2') ?? []);
   }
 
+  final Set<String> _selectedEntries = <String>{};
+  final Map<String, Future<Uint8List?>> _privateThumbs = <String, Future<Uint8List?>>{};
+  bool _selectionMode = false;
+
+  Future<Uint8List?> _privateThumbnail(String path) {
+    return _privateThumbs.putIfAbsent(path, () => video_thumb.VideoThumbnail.thumbnailData(
+      video: path,
+      timeMs: 1000,
+      imageFormat: video_thumb.ImageFormat.JPEG,
+      maxWidth: 320,
+      quality: 85,
+    ));
+  }
+
+  Future<void> _moveAssetToVault(AssetEntity asset, bool isVid) async {
+    final f = await asset.originFile ?? await asset.file;
+    if (f == null) throw Exception('Could not access selected media');
+    final dir = await getApplicationDocumentsDirectory();
+    final vaultDir = Directory('${dir.path}/.private_vault');
+    if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
+    final origName = f.path.split('/').last;
+    final origDir = f.parent.path;
+    final dest = '${vaultDir.path}/${DateTime.now().microsecondsSinceEpoch}_$origName';
+    final entry = '$dest|$origDir|$origName|${isVid ? '1' : '0'}';
+    var metadataSaved = false;
+    var mediaEntryRemoved = false;
+    try {
+      await f.copy(dest);
+      final vaultCopy = File(dest);
+      if (!await vaultCopy.exists() || await vaultCopy.length() != await f.length()) {
+        throw Exception('Private copy could not be verified');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final updated = List<String>.from(_entries)..add(entry);
+      await prefs.setStringList('vault_v2', updated);
+      metadataSaved = true;
+      await PhotoManager.editor.deleteWithIds([asset.id]);
+      final remaining = await AssetEntity.fromId(asset.id);
+      if (remaining != null) {
+        throw Exception('Approve Android delete confirmation and try again');
+      }
+      mediaEntryRemoved = true;
+      if (await f.exists()) await f.delete();
+      if (await f.exists()) throw Exception('Android did not remove the original completely');
+      _entries.add(entry);
+    } catch (_) {
+      if (mediaEntryRemoved) {
+        if (!_entries.contains(entry)) _entries.add(entry);
+        if (metadataSaved) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setStringList('vault_v2', _entries);
+        }
+      } else {
+        if (metadataSaved) {
+          final prefs = await SharedPreferences.getInstance();
+          final updated = List<String>.from(_entries)..remove(entry);
+          await prefs.setStringList('vault_v2', updated);
+        }
+        final partial = File(dest);
+        if (await partial.exists()) await partial.delete();
+      }
+      rethrow;
+    }
+  }
+
   Future<void> _addMedia(bool isVid) async {
-    final res = await PhotoManager.getAssetPathList(type: isVid ? RequestType.video : RequestType.audio);
-    if (res.isEmpty) return;
-    final items = await res.first.getAssetListRange(start: 0, end: 150);
+    final paths = await PhotoManager.getAssetPathList(
+      type: isVid ? RequestType.video : RequestType.audio,
+    );
+    if (paths.isEmpty) return;
+    final items = await paths.first.getAssetListRange(start: 0, end: 500);
     if (!mounted) return;
-    showModalBottomSheet(
+    final selected = <int>{};
+    await showModalBottomSheet(
       context: context,
-      backgroundColor: Colors.black,
-      builder: (_) => ListView.builder(
-        itemCount: items.length,
-        itemBuilder: (_, i) => ListTile(
-          leading: Icon(isVid ? Icons.video_library : Icons.music_note, color: widget.accent),
-          title: Text(items[i].title ?? 'Media File', maxLines: 1, overflow: TextOverflow.ellipsis),
-          onTap: () async {
-            final f = await items[i].originFile ?? await items[i].file;
-            if (f == null) return;
-            final dir = await getApplicationDocumentsDirectory();
-            final vaultDir = Directory('${dir.path}/.private_vault');
-            if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
-            final origName = f.path.split('/').last;
-            final origDir = f.parent.path;
-            final dest = '${vaultDir.path}/${DateTime.now().microsecondsSinceEpoch}_$origName';
-            final entry = '$dest|$origDir|$origName|${isVid ? '1' : '0'}';
-            var metadataSaved = false;
-            var mediaEntryRemoved = false;
-            try {
-              // Copy and verify before changing the original.
-              await f.copy(dest);
-              final vaultCopy = File(dest);
-              if (!await vaultCopy.exists() || await vaultCopy.length() != await f.length()) {
-                throw Exception('Private copy could not be verified');
-              }
-
-              // Save the restore information before deleting the public MediaStore entry.
-              final p = await SharedPreferences.getInstance();
-              final updatedEntries = [..._entries, entry];
-              await p.setStringList('vault_v2', updatedEntries);
-              metadataSaved = true;
-
-              await PhotoManager.editor.deleteWithIds([items[i].id]);
-              final remainingAsset = await AssetEntity.fromId(items[i].id);
-              if (remainingAsset != null) {
-                throw Exception('Original file was not removed. Approve the Android delete confirmation and try again.');
-              }
-              mediaEntryRemoved = true;
-              if (await f.exists()) await f.delete();
-              if (await f.exists()) {
-                throw Exception('The private copy is safe, but Android did not remove the original file completely.');
-              }
-
-              _entries.add(entry);
-              widget.onRefreshMain();
-              if (mounted) {
-                setState(() {});
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Moved to Privacy Folder')),
-                );
-              }
-            } catch (e) {
-              if (mediaEntryRemoved) {
-                // Keep the verified private copy and restore metadata if the original was already removed.
-                if (!_entries.contains(entry)) _entries.add(entry);
-                if (metadataSaved) {
-                  final p = await SharedPreferences.getInstance();
-                  await p.setStringList('vault_v2', _entries);
-                }
-                widget.onRefreshMain();
-                if (mounted) setState(() {});
-              } else {
-                if (metadataSaved) {
-                  final p = await SharedPreferences.getInstance();
-                  final updatedEntries = List<String>.from(_entries)..remove(entry);
-                  await p.setStringList('vault_v2', updatedEntries);
-                }
-                final partial = File(dest);
-                if (await partial.exists()) await partial.delete();
-              }
-              if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Could not fully move file: $e')),
-              );
-            }
-          },
-        ),
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF171717),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          final allSelected = items.isNotEmpty && selected.length == items.length;
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(context).size.height * 0.78,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                    child: Row(children: [
+                      Expanded(child: Text(isVid ? 'Select Videos' : 'Select Music', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600))),
+                      TextButton(
+                        onPressed: () => setSheetState(() {
+                          if (allSelected) { selected.clear(); } else { selected.addAll(List<int>.generate(items.length, (i) => i)); }
+                        }),
+                        child: Text(allSelected ? 'Clear All' : 'Select All'),
+                      ),
+                    ]),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: items.length,
+                      itemBuilder: (_, i) {
+                        final asset = items[i];
+                        final checked = selected.contains(i);
+                        return ListTile(
+                          leading: Icon(isVid ? Icons.video_library : Icons.music_note, color: widget.accent),
+                          title: Text(asset.title ?? 'Media File', maxLines: 2, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(checked ? 'Selected' : 'Tap to select'),
+                          trailing: Checkbox(value: checked, activeColor: widget.accent, onChanged: (v) => setSheetState(() { if (v == true) selected.add(i); else selected.remove(i); })),
+                          onLongPress: () => setSheetState(() => selected.add(i)),
+                          onTap: () => setSheetState(() { if (checked) selected.remove(i); else selected.add(i); }),
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: widget.accent, foregroundColor: Colors.black),
+                        onPressed: selected.isEmpty ? null : () async {
+                          final chosen = selected.toList()..sort();
+                          Navigator.pop(sheetContext);
+                          var moved = 0;
+                          final errors = <String>[];
+                          for (final index in chosen) {
+                            try { await _moveAssetToVault(items[index], isVid); moved++; }
+                            catch (e) { errors.add('${items[index].title ?? 'File'}: $e'); }
+                          }
+                          widget.onRefreshMain();
+                          if (mounted) {
+                            setState(() {});
+                            ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(
+                              content: Text(errors.isEmpty ? '$moved file(s) moved to Privacy Folder' : '$moved moved, ${errors.length} failed. ${errors.first}'),
+                              duration: const Duration(seconds: 5),
+                            ));
+                          }
+                        },
+                        child: Text('Add ${selected.length} to Privacy Folder'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
+  }
+
+  Future<void> _moveSelectedToRecycleBin() async {
+    if (_selectedEntries.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final bin = List<String>.from(prefs.getStringList('recycle_bin') ?? <String>[]);
+    final remaining = List<String>.from(_entries);
+    var moved = 0;
+    for (final entry in _selectedEntries.toList()) {
+      final index = remaining.indexOf(entry);
+      if (index < 0) continue;
+      final parts = entry.split('|');
+      if (parts.length < 4) continue;
+      final file = File(parts[0]);
+      if (!await file.exists()) continue;
+      bin.add('vault|${parts[0]}|${parts[1]}|${parts[2]}|${parts[3]}|${DateTime.now().millisecondsSinceEpoch}');
+      remaining.removeAt(index);
+      moved++;
+    }
+    await prefs.setStringList('recycle_bin', bin);
+    await prefs.setStringList('vault_v2', remaining);
+    if (!mounted) return;
+    setState(() {
+      _entries = remaining;
+      _selectedEntries.clear();
+      _selectionMode = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$moved item(s) moved to Recycle Bin')));
+  }
+
+  void _toggleEntrySelection(String entry) {
+    setState(() {
+      _selectionMode = true;
+      if (!_selectedEntries.add(entry)) _selectedEntries.remove(entry);
+      if (_selectedEntries.isEmpty) _selectionMode = false;
+    });
+  }
+
+  Future<void> _selectAllVisible() async {
+    final visible = _entries.where((entry) {
+      final parts = entry.split('|');
+      final isVideo = parts.length > 3 && parts[3] == '1';
+      return _vaultTab == 0 || (_vaultTab == 1 && isVideo) || (_vaultTab == 2 && !isVideo);
+    }).toList();
+    setState(() {
+      if (_selectedEntries.length == visible.length && visible.every(_selectedEntries.contains)) {
+        _selectedEntries.clear();
+        _selectionMode = false;
+      } else {
+        _selectedEntries..clear()..addAll(visible);
+        _selectionMode = visible.isNotEmpty;
+      }
+    });
   }
 
   Future<void> _unhide(int idx) async {
@@ -940,33 +1068,36 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
             backgroundColor: Colors.transparent,
             title: const Text('Privacy Folder'),
             actions: [
-              PopupMenuButton<int>(
+              if (_selectionMode)
+                IconButton(
+                  tooltip: 'Cancel selection',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(() { _selectionMode = false; _selectedEntries.clear(); }),
+                ),
+              PopupMenuButton<String>(
                 icon: const Icon(Icons.more_vert_rounded),
                 color: const Color(0xFF1E221A),
-                onSelected: (t) async {
-                  final p = await SharedPreferences.getInstance();
-                  await p.setInt('priv_type', t);
-                  if (t == 1) await p.remove('priv_pat');
+                onSelected: (action) async {
+                  if (action == 'select_all') { await _selectAllVisible(); return; }
+                  if (action == 'multi') { setState(() => _selectionMode = !_selectionMode); return; }
+                  if (action == 'recycle') { await _moveSelectedToRecycleBin(); return; }
+                  final t = int.tryParse(action);
+                  if (t == null) return;
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setInt('priv_type', t);
+                  if (t == 1) await prefs.remove('priv_pat');
                   if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        t == 0
-                            ? 'Lock method changed to PIN'
-                            : t == 1
-                                ? 'Lock method changed to Pattern (draw new pattern next time)'
-                                : t == 2
-                                    ? 'Lock method changed to Fingerprint'
-                                    : 'Lock method changed to Face Lock',
-                      ),
-                    ),
-                  );
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t == 0 ? 'Lock method changed to PIN' : t == 1 ? 'Lock method changed to Pattern (draw new pattern next time)' : t == 2 ? 'Lock method changed to Fingerprint' : 'Lock method changed to Face Lock')));
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 0, child: Text('Use 4-Digit PIN')),
-                  PopupMenuItem(value: 1, child: Text('Use Pattern Lock')),
-                  PopupMenuItem(value: 2, child: Text('Use Fingerprint')),
-                  PopupMenuItem(value: 3, child: Text('Use Face Lock')),
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'multi', child: Text(_selectionMode ? 'Exit Multi Select' : 'Multi Select')),
+                  const PopupMenuItem(value: 'select_all', child: Text('Select All')),
+                  PopupMenuItem(value: 'recycle', enabled: _selectedEntries.isNotEmpty, child: Text('Move selected to Recycle Bin')),
+                  const PopupMenuDivider(),
+                  const PopupMenuItem(value: '0', child: Text('Use 4-Digit PIN')),
+                  const PopupMenuItem(value: '1', child: Text('Use Pattern Lock')),
+                  const PopupMenuItem(value: '2', child: Text('Use Fingerprint')),
+                  const PopupMenuItem(value: '3', child: Text('Use Face Lock')),
                 ],
               ),
             ],
@@ -1012,7 +1143,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                 child: Row(
                   children: [
-                    for (final tab in const [(0, 'Videos'), (1, 'Music')])
+                    for (final tab in const [(0, 'All'), (1, 'Videos'), (2, 'Music')])
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1033,16 +1164,16 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                   for (var i = 0; i < _entries.length; i++) {
                     final parts = _entries[i].split('|');
                     final isVideo = parts.length > 3 && parts[3] == '1';
-                    if ((_vaultTab == 0 && isVideo) || (_vaultTab == 1 && !isVideo)) visible.add(i);
+                    if (_vaultTab == 0 || (_vaultTab == 1 && isVideo) || (_vaultTab == 2 && !isVideo)) visible.add(i);
                   }
                   if (visible.isEmpty) {
-                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 0 ? 'No private videos' : 'No private music')));
+                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 1 ? 'No private videos' : _vaultTab == 2 ? 'No private music' : 'No private files')));
                   }
                   return GestureDetector(
                     onHorizontalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
                       if (velocity.abs() < 120) return;
-                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 1).toInt());
+                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 2).toInt());
                     },
                     child: ListView.builder(
                       itemCount: visible.length,
@@ -1052,17 +1183,26 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                         final name = parts.length > 2 ? parts[2] : 'Private File';
                         final isVid = parts.length > 3 && parts[3] == '1';
                         return ListTile(
-                          leading: isVid
-                              ? FutureBuilder<Uint8List?>(
-                                  future: video_thumb.VideoThumbnail.thumbnailData(video: parts[0], imageFormat: video_thumb.ImageFormat.JPEG, maxWidth: 120, quality: 55),
-                                  builder: (_, snap) => snap.data == null
-                                      ? Container(width: 64, height: 44, decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(6)), child: Icon(Icons.lock, color: widget.accent))
-                                      : ClipRRect(borderRadius: BorderRadius.circular(6), child: Image.memory(snap.data!, width: 64, height: 44, fit: BoxFit.cover)),
-                                )
-                              : Icon(Icons.music_note, color: widget.accent, size: 30),
-                          title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          trailing: IconButton(icon: const Icon(Icons.lock_open, color: Colors.white70), tooltip: 'Unhide', onPressed: () => _unhide(i)),
+                          leading: _selectionMode
+                              ? Checkbox(value: _selectedEntries.contains(_entries[i]), activeColor: widget.accent, onChanged: (_) => _toggleEntrySelection(_entries[i]))
+                              : isVid
+                                  ? FutureBuilder<Uint8List?>(
+                                      future: _privateThumbnail(parts[0]),
+                                      builder: (_, snap) {
+                                        if (snap.hasError || snap.data == null) {
+                                          return Container(width: 64, height: 48, decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(6)), child: Icon(Icons.video_file, color: widget.accent));
+                                        }
+                                        return ClipRRect(borderRadius: BorderRadius.circular(6), child: Image.memory(snap.data!, width: 64, height: 48, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Icon(Icons.video_file, color: widget.accent)));
+                                      },
+                                    )
+                                  : Icon(Icons.music_note, color: widget.accent, size: 30),
+                          title: Text(name, maxLines: 2, softWrap: true, overflow: TextOverflow.ellipsis),
+                          trailing: _selectionMode
+                              ? null
+                              : IconButton(icon: const Icon(Icons.lock_open, color: Colors.white70), tooltip: 'Unhide', onPressed: () => _unhide(i)),
+                          onLongPress: () => _toggleEntrySelection(_entries[i]),
                           onTap: () async {
+                            if (_selectionMode) { _toggleEntrySelection(_entries[i]); return; }
                             final privateFile = File(parts[0]);
                             if (!await privateFile.exists()) {
                               if (!mounted) return;
