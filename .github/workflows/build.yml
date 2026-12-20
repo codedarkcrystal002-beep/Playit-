@@ -303,6 +303,14 @@ jobs:
                                       if (sessionId > 0) createEffects(sessionId)
                                       result.success(true)
                                   }}
+                                  "getAudioFxStatus" -> {{
+                                      result.success(mapOf(
+                                          "equalizer" to (equalizer != null),
+                                          "bassBoost" to (bassBoost != null),
+                                          "virtualizer" to (virtualizer != null),
+                                          "reverb" to (reverb != null)
+                                      ))
+                                  }}
                                   "setEnabled" -> {{
                                       setEffectsEnabled(call.argument<Boolean>("enabled") ?: false)
                                       result.success(true)
@@ -312,11 +320,23 @@ jobs:
                                       val eq = equalizer
                                       if (eq != null && values.size >= 5) {{
                                           val range = eq.bandLevelRange
-                                          val count = minOf(eq.numberOfBands.toInt(), 5)
-                                          for (i in 0 until count) {{
+                                          val targetHz = doubleArrayOf(60.0, 230.0, 910.0, 3600.0, 14000.0)
+                                          val bandCount = eq.numberOfBands.toInt()
+                                          for (i in targetHz.indices) {{
+                                              if (bandCount <= 0) break
+                                              var nearestBand = 0
+                                              var nearestDistance = Double.MAX_VALUE
+                                              for (band in 0 until bandCount) {{
+                                                  val centerHz = eq.getCenterFreq(band.toShort()).toDouble() / 1000.0
+                                                  val distance = kotlin.math.abs(centerHz - targetHz[i])
+                                                  if (distance < nearestDistance) {{
+                                                      nearestDistance = distance
+                                                      nearestBand = band
+                                                  }}
+                                              }}
                                               val level = (values[i].toDouble() * 100.0).toInt()
                                                   .coerceIn(range[0].toInt(), range[1].toInt())
-                                              eq.setBandLevel(i.toShort(), level.toShort())
+                                              eq.setBandLevel(nearestBand.toShort(), level.toShort())
                                           }}
                                       }}
                                       result.success(true)
@@ -354,14 +374,17 @@ jobs:
               }}
 
               private fun createEffects(sessionId: Int) {{
-                  try {{
-                      equalizer = Equalizer(0, sessionId).apply {{ enabled = false }}
-                      bassBoost = BassBoost(0, sessionId).apply {{ enabled = false }}
-                      virtualizer = Virtualizer(0, sessionId).apply {{ enabled = false }}
-                      reverb = PresetReverb(0, sessionId).apply {{ enabled = false }}
-                  }} catch (_: Exception) {{
-                      releaseEffects()
-                  }}
+                  // Effects are optional and device-dependent. Create each one in
+                  // isolation so an unsupported Virtualizer/Reverb never destroys
+                  // a working Equalizer or BassBoost instance.
+                  try {{ equalizer = Equalizer(0, sessionId).apply {{ enabled = false }} }}
+                  catch (_: Exception) {{ equalizer = null }}
+                  try {{ bassBoost = BassBoost(0, sessionId).apply {{ enabled = false }} }}
+                  catch (_: Exception) {{ bassBoost = null }}
+                  try {{ virtualizer = Virtualizer(0, sessionId).apply {{ enabled = false }} }}
+                  catch (_: Exception) {{ virtualizer = null }}
+                  try {{ reverb = PresetReverb(0, sessionId).apply {{ enabled = false }} }}
+                  catch (_: Exception) {{ reverb = null }}
               }}
 
               private fun setEffectsEnabled(enabled: Boolean) {{
