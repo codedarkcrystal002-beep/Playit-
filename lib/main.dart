@@ -14,21 +14,23 @@ import 'package:image_picker/image_picker.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:just_audio/just_audio.dart' as ja;
-import 'package:just_audio_background/just_audio_background.dart';
+import 'package:audio_service/audio_service.dart';
 import 'players.dart';
 import 'me_screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.playit.pro.channel.audio',
-    androidNotificationChannelName: 'PLAYit Pro Audio',
-    // Keep the media notification visible while audio is playing.
-    androidNotificationOngoing: true,
-    androidStopForegroundOnPause: false,
-    notificationColor: const Color(0xFFFF4D6D),
-    androidNotificationChannelDescription: 'Music playback controls',
+  await AudioService.init(
+    builder: () => PlayitAudioHandler(),
+    config: const AudioServiceConfig(
+      androidNotificationChannelId: 'com.playit.pro.channel.audio',
+      androidNotificationChannelName: 'PLAYit Pro Audio',
+      androidNotificationChannelDescription: 'Music playback controls',
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: false,
+      notificationColor: Color(0xFFFF4D6D),
+    ),
   );
   if (Platform.isAndroid) {
     try {
