@@ -1023,19 +1023,11 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   double _volume = 0.5;
   bool _nightMode = false;
   double _audioSyncOffsetSec = 0.0;
-  // Serializes rapid screenshot taps without blocking the video UI.
-  Future<void> _captureQueue = Future<void>.value();
-  int _captureSequence = 0;
   DateTime _lastPositionUiUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   String? _externalSubtitleName;
   String? _gestureText;
   IconData? _gestureIcon;
   String? _toastMsg;
-  String _diagnosticFileInfo = 'No video file information captured.';
-  int _diagnosticFileSizeBytes = -1;
-  bool _diagnosticDialogShowing = false;
-  bool _diagnosticShownForCurrentLoad = false;
-  int _shortEndPositionTicks = 0;
   Timer? _hideTimer;
   Timer? _toastTimer;
   Timer? _vidSleepTimer;
@@ -1091,27 +1083,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.position.listen((p) {
       if (!mounted) return;
       if (!_isSeeking) _pos = p;
-      // Diagnostic-only fallback: some backends may not emit `completed`
-      // consistently. Detect a large file whose reported duration is very
-      // short once playback reaches and remains at its end. This never seeks,
-      // pauses, restarts, or otherwise changes playback.
-      if (_dur > Duration.zero &&
-          _dur <= const Duration(seconds: 15) &&
-          _diagnosticFileSizeBytes >= 5 * 1024 * 1024 &&
-          _playing &&
-          p >= _dur - const Duration(milliseconds: 900)) {
-        _shortEndPositionTicks++;
-        if (_shortEndPositionTicks >= 5) {
-          _showPlaybackDiagnostic(
-            'Short playback detected by position monitoring: the player '
-            'reached the reported end at ${_dur.inMilliseconds} ms for a '
-            'source file of $_diagnosticFileSizeBytes bytes. The player may '
-            'be seeing only a short segment of the file.',
-          );
-        }
-      } else if (p < _dur - const Duration(milliseconds: 900)) {
-        _shortEndPositionTicks = 0;
-      }
       String? found;
       if (_subs.isNotEmpty) {
         final ms = p.inMilliseconds;
@@ -1142,7 +1113,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     _subsList.add(_player.stream.error.listen((err) {
       if (mounted && err.isNotEmpty) {
         _showToast('Playback error: $err');
-        _showPlaybackDiagnostic(err);
       }
     }));
     _subsList.add(_player.stream.width.listen((w) {
@@ -1161,19 +1131,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     }));
     _subsList.add(_player.stream.completed.listen((done) {
       if (!done || !mounted) return;
-      // Diagnostic-only: flag unusually short playback of a large file.
-      // This does not alter decoding, seeking, or playback behavior.
-      if (_dur > Duration.zero &&
-          _dur <= const Duration(seconds: 15) &&
-          _diagnosticFileSizeBytes >= 5 * 1024 * 1024) {
-        _showPlaybackDiagnostic(
-          'Short playback detected: the player reached the end after '
-          '${_dur.inSeconds} seconds, although the source file is '
-          '${_diagnosticFileSizeBytes} bytes. This may indicate that the '
-          'MP4 parser is reading only a short segment of the file.',
-        );
-        return;
-      }
       if (_vidSleepMode == -1) {
         _player.pause();
         setState(() {
@@ -1212,23 +1169,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
       f = await widget.videos[i].originFile ?? await widget.videos[i].file;
     }
     if (f == null) return;
-    _diagnosticShownForCurrentLoad = false;
-    _shortEndPositionTicks = 0;
-
-    // Diagnostic-only snapshot: this does not alter the video or thumbnail pipeline.
-    try {
-      final exists = await f.exists();
-      final size = exists ? await f.length() : -1;
-      _diagnosticFileSizeBytes = size;
-      final modified = exists ? await f.lastModified() : null;
-      _diagnosticFileInfo = 'File path: ${f.path}\n'
-          'Exists: $exists\n'
-          'File size: ${size >= 0 ? size : 'unavailable'} bytes\n'
-          'Last modified: ${modified ?? 'unavailable'}';
-    } catch (e) {
-      _diagnosticFileSizeBytes = -1;
-      _diagnosticFileInfo = 'File path: ${f.path}\nFile metadata error: $e';
-    }
 
     if (GlobalAudio.player.playing) {
       await GlobalAudio.player.pause();
@@ -1247,7 +1187,7 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
     try {
       await _player.open(Media(f.path), play: true);
     } catch (e) {
-      if (mounted) _showPlaybackDiagnostic(e.toString());
+      if (mounted) _showToast('Unable to load video');
       return;
     }
     // Ensure embedded subtitle rendering is enabled for the newly opened video.
@@ -1259,51 +1199,6 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   }
 
 
-  void _showPlaybackDiagnostic(String error) {
-    if (!mounted || _diagnosticDialogShowing || _diagnosticShownForCurrentLoad) return;
-    _diagnosticDialogShowing = true;
-    _diagnosticShownForCurrentLoad = true;
-    final state = _player.state;
-    final report = 'PLAYit Pro video playback diagnostic\n\n'
-        'Error: $error\n\n'
-        '$_diagnosticFileInfo\n\n'
-        'Player position: ${_pos.inMilliseconds} ms\n'
-        'Player duration: ${_dur.inMilliseconds} ms\n'
-        'Video size: ${state.width ?? 0} x ${state.height ?? 0}\n'
-        'Playing: $_playing';
-    debugPrint(report);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Playback diagnostic'),
-        content: SingleChildScrollView(
-          child: SelectableText(report),
-        ),
-        actions: [
-          TextButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: report));
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Diagnostic copied')),
-                );
-              }
-            },
-            icon: const Icon(Icons.copy),
-            label: const Text('Copy'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    ).whenComplete(() {
-      _diagnosticDialogShowing = false;
-    });
-  }
-
   void _showToast(String msg) {
     _toastTimer?.cancel();
     setState(() => _toastMsg = msg);
@@ -1313,34 +1208,24 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
   }
 
   Future<void> _captureFrame() async {
-    // Queue every tap instead of dropping taps while a previous screenshot is
-    // being saved. Screenshot extraction and file writing remain asynchronous.
-    final requestNumber = ++_captureSequence;
-    _captureQueue = _captureQueue.then((_) async {
-      try {
-        final Uint8List? bytes = await _player.screenshot(format: 'image/jpeg');
-        if (bytes == null || bytes.isEmpty) {
-          _showToast('Capture failed');
-          return;
-        }
-
-        final prefs = await SharedPreferences.getInstance();
-        final customDir = prefs.getString('capture_dir') ??
-            '/storage/emulated/0/Pictures/PLAYit_Captures';
-        final dir = Directory(customDir);
-        if (!await dir.exists()) await dir.create(recursive: true);
-
-        // Microseconds prevent filename collisions during rapid capture bursts.
-        final filePath =
-            '${dir.path}/Capture_${DateTime.now().microsecondsSinceEpoch}_$requestNumber.jpg';
-        await File(filePath).writeAsBytes(bytes, flush: false);
-        _showToast('Screenshot saved');
-      } catch (e) {
-        debugPrint('PLAYit Pro screenshot capture failed: $e');
+    try {
+      final Uint8List? bytes = await _player.screenshot(format: 'image/jpeg');
+      if (bytes == null || bytes.isEmpty) {
         _showToast('Capture failed');
+        return;
       }
-    });
-    await _captureQueue;
+      final prefs = await SharedPreferences.getInstance();
+      final customDir = prefs.getString('capture_dir') ??
+          '/storage/emulated/0/Pictures/PLAYit_Captures';
+      final dir = Directory(customDir);
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final filePath = '${dir.path}/Capture_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      await File(filePath).writeAsBytes(bytes, flush: false);
+      _showToast('Screenshot saved');
+    } catch (e) {
+      debugPrint('PLAYit Pro screenshot capture failed: $e');
+      _showToast('Capture failed');
+    }
   }
 
   String _fmt(Duration d) {
@@ -1763,6 +1648,50 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Custom minutes'),
+                  onPressed: () {
+                    final controller = TextEditingController();
+                    showDialog<void>(
+                      context: ctx,
+                      builder: (dialogCtx) => AlertDialog(
+                        title: const Text('Set custom timer'),
+                        content: TextField(
+                          controller: controller,
+                          autofocus: true,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Minutes (1–1440)'),
+                        ),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
+                          TextButton(
+                            onPressed: () {
+                              final mins = int.tryParse(controller.text.trim());
+                              if (mins == null || mins < 1 || mins > 1440) return;
+                              _vidSleepTimer?.cancel();
+                              setState(() => _vidSleepMode = mins);
+                              _vidSleepTimer = Timer(Duration(minutes: mins), () {
+                                if (mounted) {
+                                  _player.pause();
+                                  setState(() => _vidSleepMode = 0);
+                                }
+                              });
+                              Navigator.pop(dialogCtx);
+                              Navigator.pop(ctx);
+                              _showToast('Timer set: $mins min');
+                            },
+                            child: const Text('Set'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
             ],
           ),
         ),
@@ -2049,6 +1978,43 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
             );
           }).toList(),
         ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Custom minutes'),
+            onPressed: () {
+              final controller = TextEditingController();
+              showDialog<void>(
+                context: context,
+                builder: (dialogCtx) => AlertDialog(
+                  title: const Text('Set custom sleep timer'),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Minutes (1–1440)'),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
+                    TextButton(
+                      onPressed: () {
+                        final mins = int.tryParse(controller.text.trim());
+                        if (mins == null || mins < 1 || mins > 1440) return;
+                        GlobalAudio.setSleepTimer(mins);
+                        Navigator.pop(dialogCtx);
+                        Navigator.pop(context);
+                        _showToast('Sleep Timer: $mins min');
+                      },
+                      child: const Text('Set'),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }
@@ -2232,16 +2198,26 @@ class _SwipeVideoPlayerState extends State<SwipeVideoPlayer> {
                   child: Material(
                     color: Colors.black54,
                     borderRadius: BorderRadius.circular(30),
-                    child: IconButton(
-                      tooltip: 'Unlock',
-                      icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
-                      onPressed: () {
-                        setState(() {
-                          _isLocked = false;
-                          _showControls = true;
-                        });
-                        _setControlsVisible(true);
-                      },
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Screen Capture',
+                          icon: const Icon(Icons.content_cut_rounded, color: Colors.white, size: 26),
+                          onPressed: _captureFrame,
+                        ),
+                        IconButton(
+                          tooltip: 'Unlock',
+                          icon: Icon(Icons.lock_rounded, color: widget.accent, size: 28),
+                          onPressed: () {
+                            setState(() {
+                              _isLocked = false;
+                              _showControls = true;
+                            });
+                            _setControlsVisible(true);
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
