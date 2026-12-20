@@ -10,7 +10,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:just_audio/just_audio.dart' as ja;
-import 'package:just_audio_background/just_audio_background.dart';
+import 'package:audio_service/audio_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:volume_controller/volume_controller.dart';
@@ -856,6 +856,119 @@ class GlobalAudio {
     } else {
       sleepRemainingSec.value = 0;
     }
+  }
+}
+
+
+/// Bridges the existing just_audio player to Android's media session.
+/// This is the single owner of notification and lock-screen state.
+class PlayitAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
+  final ja.AudioPlayer _player = GlobalAudio.player;
+
+  PlayitAudioHandler() {
+    _player.playbackEventStream.listen(
+      _broadcastPlaybackState,
+      onError: (Object error, StackTrace stackTrace) {
+        playbackState.add(
+          playbackState.value.copyWith(
+            playing: false,
+            processingState: AudioProcessingState.error,
+          ),
+        );
+      },
+    );
+
+    _player.sequenceStateStream.listen((sequenceState) {
+      final items = sequenceState.sequence
+          .map((source) => source.tag)
+          .whereType<MediaItem>()
+          .toList(growable: false);
+      queue.add(items);
+
+      final currentTag = sequenceState.currentSource?.tag;
+      if (currentTag is MediaItem) {
+        mediaItem.add(currentTag);
+      }
+    });
+
+    _player.currentIndexStream.listen((index) {
+      final sequence = _player.sequence;
+      if (index != null && index >= 0 && index < sequence.length) {
+        final tag = sequence[index].tag;
+        if (tag is MediaItem) mediaItem.add(tag);
+      }
+    });
+  }
+
+  void _broadcastPlaybackState(ja.PlaybackEvent event) {
+    final processingState = switch (_player.processingState) {
+      ja.ProcessingState.idle => AudioProcessingState.idle,
+      ja.ProcessingState.loading => AudioProcessingState.loading,
+      ja.ProcessingState.buffering => AudioProcessingState.buffering,
+      ja.ProcessingState.ready => AudioProcessingState.ready,
+      ja.ProcessingState.completed => AudioProcessingState.completed,
+    };
+
+    playbackState.add(
+      PlaybackState(
+        controls: [
+          MediaControl.skipToPrevious,
+          if (_player.playing) MediaControl.pause else MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+        },
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: processingState,
+        playing: _player.playing,
+        updatePosition: _player.position,
+        bufferedPosition: _player.bufferedPosition,
+        speed: _player.speed,
+        queueIndex: event.currentIndex,
+      ),
+    );
+  }
+
+  @override
+  Future<void> play() => _player.play();
+
+  @override
+  Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
+  Future<void> skipToNext() async {
+    if (_player.hasNext) {
+      await _player.seekToNext();
+    } else {
+      GlobalAudio.next();
+    }
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (_player.hasPrevious) {
+      await _player.seekToPrevious();
+    } else {
+      GlobalAudio.prev();
+    }
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    if (index >= 0 && index < _player.sequence.length) {
+      await _player.seek(Duration.zero, index: index);
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    await GlobalAudio.stopAndClose();
   }
 }
 
