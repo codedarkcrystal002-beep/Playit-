@@ -737,7 +737,7 @@ class PrivacyVaultScreen extends StatefulWidget {
 class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
   static const MethodChannel _mediaChannel = MethodChannel('com.playit.pro/audio_fx');
   List<String> _entries = [];
-  int _vaultTab = 0; // 0 = All, 1 = Videos, 2 = Music
+  int _vaultTab = 0; // 0 = Videos, 1 = Music
 
   @override
   void initState() {
@@ -1012,7 +1012,7 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                 child: Row(
                   children: [
-                    for (final tab in const [(0, 'All'), (1, 'Videos'), (2, 'Music')])
+                    for (final tab in const [(0, 'Videos'), (1, 'Music')])
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1033,16 +1033,16 @@ class _PrivacyVaultScreenState extends State<PrivacyVaultScreen> {
                   for (var i = 0; i < _entries.length; i++) {
                     final parts = _entries[i].split('|');
                     final isVideo = parts.length > 3 && parts[3] == '1';
-                    if (_vaultTab == 0 || (_vaultTab == 1 && isVideo) || (_vaultTab == 2 && !isVideo)) visible.add(i);
+                    if ((_vaultTab == 0 && isVideo) || (_vaultTab == 1 && !isVideo)) visible.add(i);
                   }
                   if (visible.isEmpty) {
-                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 1 ? 'No private videos' : _vaultTab == 2 ? 'No private music' : 'No private files')));
+                    return Center(child: Text(_entries.isEmpty ? 'No private files yet. Tap + to hide videos or music.' : (_vaultTab == 0 ? 'No private videos' : 'No private music')));
                   }
                   return GestureDetector(
                     onHorizontalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
                       if (velocity.abs() < 120) return;
-                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 2).toInt());
+                      setState(() => _vaultTab = (velocity < 0 ? _vaultTab + 1 : _vaultTab - 1).clamp(0, 1).toInt());
                     },
                     child: ListView.builder(
                       itemCount: visible.length,
